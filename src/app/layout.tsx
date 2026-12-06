@@ -62,17 +62,28 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Absolute base for the OG image / icon URLs that link previews fetch
+// (WhatsApp invite links). Without it Next.js falls back to the Vercel
+// production domain, which is right on Vercel but not when self-hosted.
+function siteUrl(): URL | undefined {
+  const raw = process.env.NEXT_PUBLIC_SITE_URL;
+  if (!raw) return undefined;
+  try {
+    return new URL(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 const metadata: Metadata = {
+  metadataBase: siteUrl(),
   title: {
-    default: "wacrm",
-    template: "%s — wacrm",
+    default: "Elaine Books",
+    template: "%s — Elaine Books",
   },
   robots: {
     index: false,
     follow: false,
-  },
-  icons: {
-    icon: [{ url: "/icon" }],
   },
   formatDetection: {
     email: false,
@@ -82,7 +93,7 @@ const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#020617",
+  themeColor: "#283353",
   colorScheme: "dark light",
 };
 

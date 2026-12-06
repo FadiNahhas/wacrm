@@ -78,7 +78,7 @@
  *
  *   1. MODE   (light / dark)  → neutral surfaces. Selected with
  *      `document.documentElement.dataset.mode`. Defaults to dark.
- *   2. ACCENT (violet / …)    → the primary color only. Selected
+ *   2. ACCENT (elaine / …)    → the primary color only. Selected
  *      with `document.documentElement.dataset.theme`.
  *
  * The two compose: any accent works in either mode. Neutral
@@ -88,7 +88,7 @@
  * --sidebar-ring, --read-receipt) live in the ACCENT blocks. They set disjoint
  * variables, so cascade order between them doesn't matter.
  *
- * `:root` carries the dark-mode + violet defaults so a visitor
+ * `:root` carries the dark-mode + Elaine-green defaults so a visitor
  * renders correctly before JS runs; the boot script in
  * layout.tsx replays the saved mode + accent before first paint.
  *
@@ -107,33 +107,33 @@
 
 :root,
 html[data-mode="dark"] {
-  --background: oklch(0.13 0.01 260);
+  --background: oklch(0.13 0.02 268);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.18 0.01 260);
-  --card-2: oklch(0.205 0.01 260);
+  --card: oklch(0.18 0.02 268);
+  --card-2: oklch(0.205 0.02 268);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.18 0.01 260);
+  --popover: oklch(0.18 0.02 268);
   --popover-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.22 0.01 260);
+  --secondary: oklch(0.22 0.02 268);
   --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.22 0.01 260);
-  --muted-foreground: oklch(0.65 0.01 260);
-  --accent: oklch(0.22 0.01 260);
+  --muted: oklch(0.22 0.02 268);
+  --muted-foreground: oklch(0.65 0.02 268);
+  --accent: oklch(0.22 0.02 268);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.28 0.01 260);
-  --input: oklch(0.28 0.01 260);
+  --border: oklch(0.28 0.02 268);
+  --input: oklch(0.28 0.02 268);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --radius: 0.625rem;
-  --sidebar: oklch(0.16 0.01 260);
+  --sidebar: oklch(0.16 0.02 268);
   --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.22 0.01 260);
+  --sidebar-accent: oklch(0.22 0.02 268);
   --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(0.28 0.01 260);
-  --bubble-in: oklch(0.22 0.01 260);
+  --sidebar-border: oklch(0.28 0.02 268);
+  --bubble-in: oklch(0.22 0.02 268);
   --status-good: #0ca30c;
   --status-warning: #fab219;
   --status-serious: #ec835a;
@@ -147,13 +147,13 @@ html[data-mode="light"] {
    * muted text are dark enough to read at a glance (muted-foreground is
    * ~6:1 on white), rather than the near-white-on-white of a pure
    * "paper" palette. */
-  --background: oklch(0.955 0.004 260);
-  --foreground: oklch(0.18 0.012 260);
+  --background: oklch(0.964 0.003 264.5); /* Elaine #F2F3F5 */
+  --foreground: oklch(0.327 0.059 268.6); /* Elaine navy #283353 */
   --card: oklch(1 0 0);
   --card-2: oklch(0.975 0.003 260);
-  --card-foreground: oklch(0.18 0.012 260);
+  --card-foreground: oklch(0.327 0.059 268.6);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.18 0.012 260);
+  --popover-foreground: oklch(0.327 0.059 268.6);
   --secondary: oklch(0.935 0.005 260);
   --secondary-foreground: oklch(0.22 0.012 260);
   --muted: oklch(0.94 0.005 260);
@@ -169,7 +169,7 @@ html[data-mode="light"] {
   --chart-5: oklch(0.87 0.03 260);
   --radius: 0.625rem;
   --sidebar: oklch(1 0 0);
-  --sidebar-foreground: oklch(0.18 0.012 260);
+  --sidebar-foreground: oklch(0.327 0.059 268.6);
   --sidebar-accent: oklch(0.935 0.006 260);
   --sidebar-accent-foreground: oklch(0.22 0.012 260);
   --sidebar-border: oklch(0.86 0.006 260);
@@ -221,7 +221,25 @@ html[data-mode="light"] {
 
 /* ---- ACCENT: primary color ---- */
 
+/* Elaine Books brand: green #07A558 primary, gold #C6975F second chart
+ * series (from the dark logo). White on the brand green is what the
+ * Elaine website uses for buttons. */
 :root,
+html[data-theme="elaine"] {
+  --primary: oklch(0.633 0.162 153);
+  --primary-foreground: oklch(1 0 0);
+  --primary-hover: oklch(0.69 0.155 153);
+  --primary-soft: oklch(0.633 0.162 153 / 0.12);
+  --primary-soft-2: oklch(0.633 0.162 153 / 0.22);
+  --ring: oklch(0.633 0.162 153);
+  --chart-1: oklch(0.633 0.162 153);
+  --chart-2: oklch(0.709 0.092 70.3);
+  --sidebar-primary: oklch(0.633 0.162 153);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-ring: oklch(0.633 0.162 153);
+  --read-receipt: oklch(0.42 0.23 262);
+}
+
 html[data-theme="violet"] {
   --primary: oklch(0.526 0.247 293);
   --primary-foreground: oklch(0.985 0 0);
@@ -317,4 +335,12 @@ html[data-theme="rose"] {
   text-align: start;
   unicode-bidi: plaintext;
   overflow-wrap: anywhere;
+}
+
+/* Brand wordmark (src/components/brand-logo.tsx): show the variant that
+   contrasts with the current mode. Dark is the default, so anything that
+   isn't explicitly light shows the dark-background logo. */
+html[data-mode="light"] .brand-logo-on-dark,
+html:not([data-mode="light"]) .brand-logo-on-light {
+  display: none;
 }
