@@ -214,6 +214,12 @@ list rows above).
 Set `upsert: true` to update supplied name, email and company on a match.
 Tags remain additive. Repeating the request uses the same normalized
 phone within the account. The response shape stays the same.
+With `upsert: true`, tag additions on both new and existing contacts
+skip `tag_added` automations. Normal POST and PATCH tag changes can
+trigger automations. Contact writes alone do not start a flow or broadcast.
+This import behavior does not opt anyone out of future broadcasts or
+automations triggered by incoming messages. Exclude `staff` from student
+campaigns and check inbound rules before importing.
 
 ### Custom field writes on POST and PATCH
 

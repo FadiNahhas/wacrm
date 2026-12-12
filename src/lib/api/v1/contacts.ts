@@ -12,6 +12,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe';
 import { resolveImportTagIds } from '@/lib/contacts/resolve-import-tags';
 import { addContactTagAndDispatch } from '@/lib/contacts/tag-events';
+import { addContactTagIfAbsent } from '@/lib/contacts/tag-write';
 import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
 
 /** Row select that embeds the contact's tags for serialization. */
@@ -175,7 +176,7 @@ export async function setContactTags(
   contactId: string,
   tagNames: string[]
 ): Promise<void> {
-  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, true);
+  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, 'replace');
 }
 
 export async function addContactTags(
@@ -185,7 +186,18 @@ export async function addContactTags(
   contactId: string,
   tagNames: string[]
 ): Promise<void> {
-  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, false);
+  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, 'add');
+}
+
+/** A registry import must never start a messaging automation. */
+export async function importContactTags(
+  db: SupabaseClient,
+  accountId: string,
+  auditUserId: string,
+  contactId: string,
+  tagNames: string[]
+): Promise<void> {
+  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, 'import');
 }
 
 async function syncContactTags(
@@ -194,13 +206,15 @@ async function syncContactTags(
   auditUserId: string,
   contactId: string,
   tagNames: string[],
-  removeUnrequested: boolean
+  mode: 'replace' | 'add' | 'import'
 ): Promise<void> {
   const { tagIdByKey } = await resolveImportTagIds(db, {
     accountId,
     userId: auditUserId,
     tagNames,
     canCreateTags: true,
+  }).catch(() => {
+    throw new ContactError('Failed to resolve contact tags', 500);
   });
   // Same normalization `resolveImportTagIds` applies to `tagNames`
   // (trim, lowercase, skip empty) so every requested name resolves.
@@ -229,7 +243,7 @@ async function syncContactTags(
   );
 
   const toAdd = [...desired].filter((id) => !existing.has(id));
-  const toRemove = removeUnrequested
+  const toRemove = mode === 'replace'
     ? [...existing].filter((id) => !desired.has(id))
     : [];
 
@@ -244,14 +258,10 @@ async function syncContactTags(
   if (toAdd.length > 0) {
     for (const tagId of toAdd) {
       try {
-        await addContactTagAndDispatch({
-          db,
-          accountId,
-          contactId,
-          tagId,
-        });
-      } catch (error) {
-        console.error('[api/v1/contacts] tag add failed:', error);
+        const input = { accountId, contactId, tagId };
+        if (mode === 'import') await addContactTagIfAbsent(db, input);
+        else await addContactTagAndDispatch({ db, ...input });
+      } catch {
         throw new ContactError('Failed to update contact tags', 500);
       }
     }

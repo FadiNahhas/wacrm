@@ -8,6 +8,10 @@ vi.mock('@/lib/contacts/resolve-import-tags', () => ({
   resolveImportTagIds: (...args: unknown[]) => resolveImportTagIds(...args),
 }));
 const addContactTagAndDispatch = vi.fn();
+const addContactTagIfAbsent = vi.fn();
+vi.mock('@/lib/contacts/tag-write', () => ({
+  addContactTagIfAbsent: (...args: unknown[]) => addContactTagIfAbsent(...args),
+}));
 vi.mock('@/lib/contacts/tag-events', () => ({
   addContactTagAndDispatch: (...args: unknown[]) =>
     addContactTagAndDispatch(...args),
@@ -18,6 +22,7 @@ import {
   findOrCreateContact,
   setContactTags,
   addContactTags,
+  importContactTags,
   ContactError,
   contactSearchFilter,
 } from './contacts';
@@ -191,6 +196,16 @@ describe('setContactTags', () => {
 
     expect(addContactTagAndDispatch).not.toHaveBeenCalled();
     expect(removed.sort()).toEqual(['tag-a', 'tag-c']);
+  });
+
+  it('imports only missing tags without dispatching automations or replacing tags', async () => {
+    const { db, removed } = fakeContactTagsDb(['tag-a', 'tag-c']);
+    await importContactTags(db, 'acc', 'user', 'c1', ['a', 'b', ' B ']);
+    expect(addContactTagIfAbsent).toHaveBeenCalledExactlyOnceWith(db, {
+      accountId: 'acc', contactId: 'c1', tagId: 'tag-b',
+    });
+    expect(addContactTagAndDispatch).not.toHaveBeenCalled();
+    expect(removed).toEqual([]);
   });
 });
 

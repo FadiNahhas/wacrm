@@ -66,7 +66,7 @@ export function registerWriteTools(server: McpServer, client: WacrmClient): void
       description:
         'Create a contact by phone number (E.164, required). By default (unless upsert is true), if a contact with that phone already exists, its name, email and company are left unchanged and any tags you pass are added to the tags it already has (none are removed). Tags are additive and custom_fields apply on both create and match.',
       inputSchema: {
-        upsert: z.boolean().optional().describe('Refresh supplied name, email and company on a phone match.'),
+        upsert: z.boolean().optional().describe('Refresh supplied name, email and company on a phone match. When true, tag additions skip automations on both create and match.'),
         phone: z.string().describe('Phone number in E.164 format, e.g. +14155550123.'),
         name: z.string().optional(),
         email: z.string().email().optional(),

@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   find: vi.fn(),
   get: vi.fn(),
   tags: vi.fn(),
+  importTags: vi.fn(),
 }));
 vi.mock('@/lib/auth/api-context', () => ({
   requireApiKey: vi.fn(async () => ({ supabase: db, accountId: 'workspace' })),
@@ -31,6 +32,7 @@ vi.mock('@/lib/api/v1/contacts', async (original) => ({
   findOrCreateContact: mocks.find,
   getContactById: mocks.get,
   addContactTags: mocks.tags,
+  importContactTags: mocks.importTags,
   setContactTags: mocks.tags,
 }));
 const url = 'https://example.test/api/v1/contacts';
@@ -83,6 +85,7 @@ it.each([false, true])(
     expect(db.update).not.toHaveBeenCalled();
     expect(db.upsert).not.toHaveBeenCalled();
     expect(mocks.tags).not.toHaveBeenCalled();
+    expect(mocks.importTags).not.toHaveBeenCalled();
   }
 );
 it.each([false, true])(
@@ -100,14 +103,21 @@ it.each([false, true])(
     );
     expect(db.eq).toHaveBeenCalledWith('contact_id', 'c');
     expect(db.in).toHaveBeenCalledWith('custom_field_id', ['f2']);
-    expect(mocks.tags).toHaveBeenCalledWith(db, 'workspace', 'owner', 'c', [
-      'staff',
-    ]);
+    expect(patch ? mocks.tags : mocks.importTags).toHaveBeenCalledWith(
+      db,
+      'workspace',
+      'owner',
+      'c',
+      ['staff']
+    );
+    expect(patch ? mocks.importTags : mocks.tags).not.toHaveBeenCalled();
   }
 );
 it('writes on creation, surfaces storage errors and refuses foreign contacts', async () => {
   mocks.find.mockResolvedValueOnce({ id: 'c', created: true });
   expect((await send({ school: 'A' })).status).toBe(201);
+  expect(mocks.importTags).toHaveBeenCalledOnce();
+  expect(mocks.tags).not.toHaveBeenCalled();
   expect(db.upsert).toHaveBeenCalledOnce();
   db.upsert.mockResolvedValueOnce({ error: {} });
   expect((await send({ school: 'A' })).status).toBe(500);

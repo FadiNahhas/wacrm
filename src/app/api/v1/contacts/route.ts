@@ -31,6 +31,7 @@ import {
   findOrCreateContact,
   setContactTags,
   addContactTags,
+  importContactTags,
   getContactById,
   resolveAuditUserId,
   ContactError,
@@ -156,7 +157,11 @@ export async function POST(request: Request) {
     await writeContactFields(ctx.supabase, id, fields);
 
     if (Array.isArray(body.tags)) {
-      const applyTags = created ? setContactTags : addContactTags;
+      const applyTags = body.upsert
+        ? importContactTags
+        : created
+          ? setContactTags
+          : addContactTags;
       await applyTags(
         ctx.supabase,
         ctx.accountId,
