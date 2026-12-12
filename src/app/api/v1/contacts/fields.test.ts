@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { POST, GET } from './route';
 import { PATCH } from './[id]/route';
+import { requireApiKey } from '@/lib/auth/api-context';
 
 const db = vi.hoisted(() => ({
   from: vi.fn().mockReturnThis(),
@@ -11,6 +12,7 @@ const db = vi.hoisted(() => ({
   in: vi.fn().mockReturnThis(),
   order: vi.fn().mockReturnThis(),
   limit: vi.fn().mockReturnThis(),
+  range: vi.fn(),
   upsert: vi.fn(),
   data: [
     { id: 'f1', field_name: 'School' },
@@ -56,11 +58,19 @@ beforeEach(() => {
   mocks.find.mockResolvedValue({ id: 'c', created: false });
   mocks.get.mockResolvedValue({ id: 'c' });
   db.upsert.mockResolvedValue({ error: null });
+  db.range.mockImplementation((from: number) => ({
+    data: from ? [] : db.data,
+    error: null,
+  }));
 });
 it('uses normalized phone variants and rejects an invalid international number', async () => {
   expect((await GET(new Request(url + '?phone=123'))).status).toBe(400);
   const res = await GET(new Request(url + '?phone=%2B14155550123'));
   expect(res.status).toBe(200);
+  expect(requireApiKey).toHaveBeenCalledWith(
+    expect.any(Request),
+    'contacts:read'
+  );
   expect(res.headers.get('X-WACRM-Contact-Fields')).toBe('1');
   expect(db.eq).toHaveBeenCalledWith('account_id', 'workspace');
   expect(db.in).toHaveBeenCalledWith(
@@ -76,6 +86,8 @@ it.each([false, true])(
       { school: 1 },
       [],
       { School: 'X', school: 'Y' },
+      { school: 'X'.repeat(65536) },
+      { school: 'invalid\0text' },
     ]) {
       const res = await send(fields, patch);
       expect(res.status).toBe(400);
@@ -93,16 +105,22 @@ it.each([false, true])(
   async (patch) => {
     const res = await send({ school: '  Test ', town: null }, patch);
     expect(res.status).toBe(200);
+    expect(requireApiKey).toHaveBeenCalledWith(
+      expect.any(Request),
+      'contacts:write'
+    );
     expect(db.eq).toHaveBeenCalledWith('account_id', 'workspace');
     expect(db.update).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'Test' })
     );
     expect(db.upsert).toHaveBeenCalledWith(
-      [{ contact_id: 'c', custom_field_id: 'f1', value: 'Test' }],
+      [
+        { contact_id: 'c', custom_field_id: 'f1', value: 'Test' },
+        { contact_id: 'c', custom_field_id: 'f2', value: null },
+      ],
       { onConflict: 'contact_id,custom_field_id' }
     );
-    expect(db.eq).toHaveBeenCalledWith('contact_id', 'c');
-    expect(db.in).toHaveBeenCalledWith('custom_field_id', ['f2']);
+    expect(db.delete).not.toHaveBeenCalled();
     expect(patch ? mocks.tags : mocks.importTags).toHaveBeenCalledWith(
       db,
       'workspace',
@@ -124,4 +142,57 @@ it('writes on creation, surfaces storage errors and refuses foreign contacts', a
   mocks.get.mockResolvedValueOnce(null);
   expect((await send({ school: 'A' }, true)).status).toBe(404);
   expect(db.upsert).toHaveBeenCalledTimes(2);
+});
+
+it('clears only supplied fields and preserves omitted tags and scalars', async () => {
+  const req = new Request(url, {
+    method: 'PATCH',
+    body: JSON.stringify({ name: null, custom_fields: { town: '  ' } }),
+  });
+  const res = await PATCH(req, { params: Promise.resolve({ id: 'c' }) });
+  expect(res.status).toBe(200);
+  expect(db.update).toHaveBeenCalledWith({
+    name: null,
+    updated_at: expect.any(String),
+  });
+  expect(db.upsert).toHaveBeenCalledWith(
+    [{ contact_id: 'c', custom_field_id: 'f2', value: null }],
+    { onConflict: 'contact_id,custom_field_id' }
+  );
+  expect(mocks.tags).not.toHaveBeenCalled();
+});
+
+it('rejects ambiguous names even across catalogue pages', async () => {
+  db.range
+    .mockReturnValueOnce({ data: db.data })
+    .mockReturnValueOnce({ data: [{ id: 'f3', field_name: 'SCHOOL' }] });
+  expect((await send({ school: 'Name' })).status).toBe(400);
+  expect(mocks.find).not.toHaveBeenCalled();
+});
+
+it('rejects malformed replacement tags before editing a contact', async () => {
+  const req = new Request(url, {
+    method: 'PATCH',
+    body: JSON.stringify({ name: 'Test', tags: [null] }),
+  });
+  const res = await PATCH(req, { params: Promise.resolve({ id: 'c' }) });
+  expect(res.status).toBe(400);
+  expect(db.update).not.toHaveBeenCalled();
+  expect(mocks.tags).not.toHaveBeenCalled();
+});
+
+it('retries a partial registry create on the same contact without dispatch', async () => {
+  mocks.find.mockResolvedValueOnce({ id: 'c', created: true });
+  db.upsert.mockResolvedValueOnce({ error: { message: 'private' } });
+  const fields = { school: 'Example', town: '' };
+  const failed = await send(fields);
+  expect(failed.status).toBe(500);
+  expect(await failed.text()).not.toContain('private');
+  expect(mocks.importTags).not.toHaveBeenCalled();
+  const retry = await send(fields);
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toEqual({ data: { id: 'c' } });
+  expect(db.upsert.mock.calls[1]).toEqual(db.upsert.mock.calls[0]);
+  expect(mocks.importTags).toHaveBeenCalledOnce();
+  expect(mocks.tags).not.toHaveBeenCalled();
 });

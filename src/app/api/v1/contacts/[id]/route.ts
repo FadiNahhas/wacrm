@@ -10,6 +10,7 @@
 
 import {
   resolveContactFields,
+  readContactBody,
   writeContactFields,
   contactUpdates,
   updateContact,
@@ -46,13 +47,7 @@ export async function PATCH(
     const ctx = await requireApiKey(request, 'contacts:write');
     const { id } = await params;
 
-    const body = (await request.json().catch(() => null)) as Record<
-      string,
-      unknown
-    > | null;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      return fail('bad_request', 'Request body must be a JSON object', 400);
-    }
+    const body = await readContactBody(request);
 
     // Verify the contact is in this account before mutating anything.
     const existing = await getContactById(ctx.supabase, ctx.accountId, id);

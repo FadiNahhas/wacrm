@@ -225,7 +225,9 @@ campaigns and check inbound rules before importing.
 
 Pass `custom_fields` keyed by existing Settings → Custom Fields names
 (case insensitive). POST applies these even on a match. Omitted fields
-are unchanged. Text is trimmed and null or blank clears a value.
+are unchanged. Text is trimmed and null or blank clears a value (stored
+as SQL NULL). Contact request bodies are limited to 64 KiB, with up to
+100 non-blank tag names of at most 256 characters each.
 Unknown or ambiguous names and non-text values other than null give
 `400 bad_request` before any writes. Create missing fields in Settings.
 For example, create school and school_code as Text to retain leading zeros.
@@ -241,7 +243,9 @@ For example, create school and school_code as Text to retain leading zeros.
 ```
 
 Contact, field and tag writes are separate operations. After a transient
-failure, retry the same payload. The response omits custom field values.
+failure a contact may already exist without all its fields or tags.
+Retry the same upsert and reconcile any persistent errors before using
+the audience. The response omits custom field values.
 
 ### `GET` / `PATCH /api/v1/contacts/{id}`
 
