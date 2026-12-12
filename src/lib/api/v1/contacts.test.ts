@@ -78,6 +78,66 @@ describe('serializeContact', () => {
 describe('findOrCreateContact', () => {
   const noopDb = {} as SupabaseClient;
 
+  function phoneDb() {
+    const query = {
+      from: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      in: vi.fn(),
+      insert: vi.fn().mockReturnThis(),
+      single: vi.fn(),
+    };
+    const lookup = () =>
+      findOrCreateContact(
+        query as unknown as SupabaseClient,
+        'account',
+        'owner',
+        {
+          phone: '+1 (415) 555-0123',
+          name: null,
+          requireUniqueMatch: true,
+        }
+      );
+    return { query, lookup };
+  }
+
+  it('fails closed on lookup errors and ambiguous fuzzy matches', async () => {
+    const { query, lookup } = phoneDb();
+    query.in.mockResolvedValueOnce({ error: { message: 'private' } });
+    await expect(lookup()).rejects.toMatchObject({ status: 500 });
+    const data = [
+      { id: 'one', phone: '104155550123' },
+      { id: 'two', phone: '140155550123' },
+    ];
+    query.in.mockResolvedValueOnce({ data });
+    await expect(lookup()).rejects.toMatchObject({ status: 400 });
+    query.in.mockResolvedValueOnce({
+      data: [...data, { id: 'exact', phone: '14155550123' }],
+    });
+    await expect(lookup()).resolves.toEqual({ id: 'exact', created: false });
+    expect(query.insert).not.toHaveBeenCalled();
+  });
+
+  it('reuses the account winner on a concurrent insert and a retry', async () => {
+    const { query, lookup } = phoneDb();
+    query.in
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValue({ data: [{ id: 'winner', phone: '14155550123' }] });
+    query.single.mockResolvedValue({ error: { code: '23505' } });
+    for (let i = 0; i < 2; i++)
+      await expect(lookup()).resolves.toEqual({ id: 'winner', created: false });
+    expect(query.insert).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        account_id: 'account',
+        phone: '14155550123',
+        name: null,
+      })
+    );
+    expect(query.eq.mock.calls).toEqual(
+      Array(3).fill(['account_id', 'account'])
+    );
+  });
+
   it('rejects a non-E.164 phone with a 400 ContactError', async () => {
     await expect(
       findOrCreateContact(noopDb, 'acc', 'user', { phone: 'not-a-number' })
@@ -202,7 +262,9 @@ describe('setContactTags', () => {
     const { db, removed } = fakeContactTagsDb(['tag-a', 'tag-c']);
     await importContactTags(db, 'acc', 'user', 'c1', ['a', 'b', ' B ']);
     expect(addContactTagIfAbsent).toHaveBeenCalledExactlyOnceWith(db, {
-      accountId: 'acc', contactId: 'c1', tagId: 'tag-b',
+      accountId: 'acc',
+      contactId: 'c1',
+      tagId: 'tag-b',
     });
     expect(addContactTagAndDispatch).not.toHaveBeenCalled();
     expect(removed).toEqual([]);
@@ -217,7 +279,9 @@ describe('contactSearchFilter', () => {
   });
 
   it('skips the phone condition when the search has no digits', () => {
-    expect(contactSearchFilter('Jane')).toBe('name.ilike.*Jane*,wa_profile_name.ilike.*Jane*');
+    expect(contactSearchFilter('Jane')).toBe(
+      'name.ilike.*Jane*,wa_profile_name.ilike.*Jane*'
+    );
   });
 
   it('returns null for a search that sanitizes to nothing', () => {
@@ -225,10 +289,14 @@ describe('contactSearchFilter', () => {
   });
 
   it('strips PostgREST delimiters and ilike wildcards from the term', () => {
-    expect(contactSearchFilter('a,b)c(d*e%f')).toBe('name.ilike.*abcdef*,wa_profile_name.ilike.*abcdef*');
+    expect(contactSearchFilter('a,b)c(d*e%f')).toBe(
+      'name.ilike.*abcdef*,wa_profile_name.ilike.*abcdef*'
+    );
   });
 
   it('escapes the single-character ilike wildcard', () => {
-    expect(contactSearchFilter('jane_doe')).toBe('name.ilike.*jane\\_doe*,wa_profile_name.ilike.*jane\\_doe*');
+    expect(contactSearchFilter('jane_doe')).toBe(
+      'name.ilike.*jane\\_doe*,wa_profile_name.ilike.*jane\\_doe*'
+    );
   });
 });

@@ -77,6 +77,11 @@ it('uses normalized phone variants and rejects an invalid international number',
     'phone_normalized',
     expect.arrayContaining(['14155550123'])
   );
+  await GET(new Request(url + '?phone=%2B3700063949836'));
+  expect(db.in).toHaveBeenLastCalledWith(
+    'phone_normalized',
+    expect.not.arrayContaining(['370063949836'])
+  );
 });
 it.each([false, true])(
   'validates the entire field map before writes, PATCH=%s',
@@ -195,4 +200,39 @@ it('retries a partial registry create on the same contact without dispatch', asy
   expect(db.upsert.mock.calls[1]).toEqual(db.upsert.mock.calls[0]);
   expect(mocks.importTags).toHaveBeenCalledOnce();
   expect(mocks.tags).not.toHaveBeenCalled();
+});
+
+it('accepts the six registry fields including text codes, joined subjects and a blank sector', async () => {
+  const fields = {
+    school: 'Example School',
+    school_code: '00123',
+    town: 'Example Town',
+    role: 'مدير',
+    subjects: 'رياضيات، علوم',
+    sector: '',
+  };
+  db.range.mockReturnValueOnce({
+    data: Object.keys(fields).map((field_name, i) => ({
+      id: 'id' + i,
+      field_name,
+    })),
+  });
+  const res = await send(fields);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ data: { id: 'c' } });
+  expect(db.upsert).toHaveBeenCalledExactlyOnceWith(
+    Object.values(fields).map((value, i) => ({
+      contact_id: 'c',
+      custom_field_id: 'id' + i,
+      value: value || null,
+    })),
+    { onConflict: 'contact_id,custom_field_id' }
+  );
+  expect(mocks.importTags).toHaveBeenCalledExactlyOnceWith(
+    db,
+    'workspace',
+    'owner',
+    'c',
+    ['staff']
+  );
 });

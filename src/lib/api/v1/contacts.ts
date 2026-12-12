@@ -3,17 +3,25 @@
 //
 // Kept out of the route files so `GET/POST /api/v1/contacts` and
 // `GET/PATCH /api/v1/contacts/{id}` share one serializer, one
-// find-or-create (built on the same `findExistingContact` dedupe the
+// find-or-create (built on the same `pickBestPhoneMatch` dedupe the
 // webhook and send path use), and one tag-sync routine.
 // ============================================================
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe';
+import {
+  isExactMatch,
+  isUniqueViolation,
+  pickBestPhoneMatch,
+} from '@/lib/contacts/dedupe';
 import { resolveImportTagIds } from '@/lib/contacts/resolve-import-tags';
 import { addContactTagAndDispatch } from '@/lib/contacts/tag-events';
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write';
-import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
+import {
+  parseInternationalPhone,
+  phonesMatch,
+  phoneVariants,
+} from '@/lib/whatsapp/phone-utils';
 
 /** Row select that embeds the contact's tags for serialization. */
 export const CONTACT_SELECT = '*, contact_tags(tags(*))';
@@ -104,15 +112,22 @@ export async function resolveAuditUserId(
 
 export interface ContactInput {
   phone: string;
+  requireUniqueMatch?: boolean;
   name?: string | null;
   email?: string | null;
   company?: string | null;
 }
 
+// Meta retry candidates include some double-zero and short forms
+// that WACRM deliberately excludes when matching contacts.
+export function matchingPhoneKeys(digits: string) {
+  return phoneVariants(digits).filter((key) => phonesMatch(key, digits));
+}
+
 /**
  * Find (by fuzzy phone match) or create a contact in `accountId`.
  * Returns the contact id and whether it was created. Reuses the shared
- * `findExistingContact` dedupe + unique-violation race backstop so an
+ * `pickBestPhoneMatch` dedupe + unique-violation race backstop so an
  * API-created contact is indistinguishable from a webhook-created one.
  */
 export async function findOrCreateContact(
@@ -133,7 +148,27 @@ export async function findOrCreateContact(
     );
   }
 
-  const existing = await findExistingContact(db, accountId, sanitized);
+  // A failed read must not become a create. The unique index covers
+  // exact digits only, and several fuzzy candidates may coexist.
+  const lookup = async () => {
+    const { data, error } = await db
+      .from('contacts')
+      .select('id,phone')
+      .eq('account_id', accountId)
+      .in('phone_normalized', matchingPhoneKeys(sanitized));
+    if (error || !data)
+      throw new ContactError('Failed to look up contact', 500);
+    const match = pickBestPhoneMatch(data, sanitized);
+    if (
+      input.requireUniqueMatch &&
+      match &&
+      data.length > 1 &&
+      !isExactMatch(match, sanitized)
+    )
+      throw new ContactError('Ambiguous phone match', 400);
+    return match;
+  };
+  const existing = await lookup();
   if (existing) return { id: existing.id, created: false };
 
   const { data: created, error } = await db
@@ -142,7 +177,7 @@ export async function findOrCreateContact(
       account_id: accountId,
       user_id: auditUserId,
       phone: sanitized,
-      name: input.name ?? sanitized,
+      name: input.name === undefined ? sanitized : input.name,
       email: input.email ?? null,
       company: input.company ?? null,
     })
@@ -153,10 +188,9 @@ export async function findOrCreateContact(
     // Lost a race against a concurrent create — the unique index
     // rejected the duplicate. Re-resolve to the winner.
     if (isUniqueViolation(error)) {
-      const raced = await findExistingContact(db, accountId, sanitized);
+      const raced = await lookup();
       if (raced) return { id: raced.id, created: false };
     }
-    console.error('[api/v1/contacts] create error:', error);
     throw new ContactError('Failed to create contact', 500);
   }
 
@@ -176,7 +210,14 @@ export async function setContactTags(
   contactId: string,
   tagNames: string[]
 ): Promise<void> {
-  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, 'replace');
+  await syncContactTags(
+    db,
+    accountId,
+    auditUserId,
+    contactId,
+    tagNames,
+    'replace'
+  );
 }
 
 export async function addContactTags(
@@ -197,7 +238,14 @@ export async function importContactTags(
   contactId: string,
   tagNames: string[]
 ): Promise<void> {
-  await syncContactTags(db, accountId, auditUserId, contactId, tagNames, 'import');
+  await syncContactTags(
+    db,
+    accountId,
+    auditUserId,
+    contactId,
+    tagNames,
+    'import'
+  );
 }
 
 async function syncContactTags(
@@ -238,14 +286,11 @@ async function syncContactTags(
   if (readErr) {
     throw new ContactError('Failed to read contact tags', 500);
   }
-  const existing = new Set(
-    (current ?? []).map((r) => r.tag_id as string)
-  );
+  const existing = new Set((current ?? []).map((r) => r.tag_id as string));
 
   const toAdd = [...desired].filter((id) => !existing.has(id));
-  const toRemove = mode === 'replace'
-    ? [...existing].filter((id) => !desired.has(id))
-    : [];
+  const toRemove =
+    mode === 'replace' ? [...existing].filter((id) => !desired.has(id)) : [];
 
   if (toRemove.length > 0) {
     const { error } = await db
@@ -280,7 +325,9 @@ export async function getContactById(
     .eq('id', contactId)
     .eq('account_id', accountId)
     .maybeSingle();
-  if (error || !data) return null;
+  if (error?.code === '22P02') return null; // malformed UUID, as before
+  if (error) throw new ContactError('Failed to read contact', 500);
+  if (!data) return null;
   return serializeContact(data as Record<string, unknown>);
 }
 

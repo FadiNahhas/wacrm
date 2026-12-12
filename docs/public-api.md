@@ -213,7 +213,9 @@ list rows above).
 
 Set `upsert: true` to update supplied name, email and company on a match.
 Tags remain additive. Repeating the request uses the same normalized
-phone within the account. The response shape stays the same.
+phone within the account. An exact match wins. If only trunk variants
+match and there is more than one, upserts and custom field writes by
+phone return `400` before writing. The response shape stays the same.
 With `upsert: true`, tag additions on both new and existing contacts
 skip `tag_added` automations. Normal POST and PATCH tag changes can
 trigger automations. Contact writes alone do not start a flow or broadcast.

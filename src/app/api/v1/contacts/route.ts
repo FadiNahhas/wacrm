@@ -14,10 +14,7 @@ import {
   contactUpdates,
   updateContact,
 } from '@/lib/api/v1/contact-fields';
-import {
-  parseInternationalPhone,
-  phoneVariants,
-} from '@/lib/whatsapp/phone-utils';
+import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
 import { requireApiKey } from '@/lib/auth/api-context';
 import { ok, okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import {
@@ -30,6 +27,7 @@ import {
   CONTACT_SELECT,
   serializeContact,
   findOrCreateContact,
+  matchingPhoneKeys,
   setContactTags,
   addContactTags,
   importContactTags,
@@ -71,7 +69,7 @@ export async function GET(request: Request) {
       .select(selectClause)
       .eq('account_id', ctx.accountId);
 
-    if (digits) query = query.in('phone_normalized', phoneVariants(digits));
+    if (digits) query = query.in('phone_normalized', matchingPhoneKeys(digits));
 
     if (searchFilter) {
       query = query.or(searchFilter);
@@ -91,7 +89,6 @@ export async function GET(request: Request) {
 
     const { data, error } = await query;
     if (error) {
-      console.error('[api/v1/contacts] list error:', error);
       return fail('internal', 'Failed to list contacts', 500);
     }
 
@@ -142,7 +139,13 @@ export async function POST(request: Request) {
       auditUserId,
       {
         phone,
-        name: typeof body.name === 'string' ? body.name : undefined,
+        requireUniqueMatch:
+          body.upsert === true || Object.keys(fields).length > 0,
+        name: body.upsert
+          ? updates.name
+          : typeof body.name === 'string'
+            ? body.name
+            : undefined,
         email: typeof body.email === 'string' ? body.email : undefined,
         company: typeof body.company === 'string' ? body.company : undefined,
       }
