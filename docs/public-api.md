@@ -194,6 +194,11 @@ or phone) and `?tag=<tagId>`.
 }
 ```
 
+Use `?phone=%2B14155550123` for a phone lookup including trunk-prefix
+variants. Encode the leading plus. An empty list means no match.
+Phone lookups return `X-WACRM-Contact-Fields: 1` so integrations can detect
+servers that support this filter and custom field writes.
+
 ### `POST /api/v1/contacts`
 
 Create a contact. Scope: `contacts:write`. `phone` (E.164, leading `+`
@@ -201,10 +206,36 @@ and country code required — same rule as `POST /api/v1/messages`) is
 required; `name`, `email`, `company`, and `tags` (an array of tag names,
 created if missing) are optional. **Find-or-create by phone:** an existing
 match returns `200` with the existing contact; a new contact returns
-`201`. For an existing contact, `name`, `email` and `company` are left
+`201`. By default, for an existing contact, `name`, `email` and `company` are left
 unchanged and `tags` are **added** to the tags it already has (none are
 removed); use `PATCH` to replace its tags. The response body is the serialized contact (same shape as the
 list rows above).
+
+Set `upsert: true` to update supplied name, email and company on a match.
+Tags remain additive. Repeating the request uses the same normalized
+phone within the account. The response shape stays the same.
+
+### Custom field writes on POST and PATCH
+
+Pass `custom_fields` keyed by existing Settings → Custom Fields names
+(case insensitive). POST applies these even on a match. Omitted fields
+are unchanged. Text is trimmed and null or blank clears a value.
+Unknown or ambiguous names and non-text values other than null give
+`400 bad_request` before any writes. Create missing fields in Settings.
+For example, create school and school_code as Text to retain leading zeros.
+
+```json
+{
+  "phone": "+14155550123",
+  "upsert": true,
+  "name": "Example",
+  "tags": ["staff"],
+  "custom_fields": { "school": "Example School", "school_code": "00123" }
+}
+```
+
+Contact, field and tag writes are separate operations. After a transient
+failure, retry the same payload. The response omits custom field values.
 
 ### `GET` / `PATCH /api/v1/contacts/{id}`
 

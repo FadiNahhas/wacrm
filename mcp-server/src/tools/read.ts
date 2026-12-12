@@ -34,6 +34,7 @@ export function registerReadTools(server: McpServer, client: WacrmClient): void 
       description:
         'List contacts in the CRM, newest first. Optionally filter by a free-text search (matches name or phone) or by a tag id. Results are paginated: pass the returned next_cursor to fetch the next page.',
       inputSchema: {
+        phone: z.string().optional().describe('International phone including +, with trunk-prefix variants.'),
         search: z.string().optional().describe('Free-text search over name or phone number.'),
         tag: z.string().optional().describe('Tag id to filter by.'),
         limit: z
