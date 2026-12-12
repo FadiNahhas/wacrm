@@ -12,6 +12,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { WacrmClient } from '../client.js';
 import { handle, jsonResult } from './shared.js';
 
+const customFields = z.record(z.string(), z.string().nullable()).optional()
+  .describe('Existing workspace field names to text values. Blank or null clears a value.');
 const templateSchema = z
   .object({
     name: z.string().describe('Meta-approved template name.'),
@@ -62,12 +64,14 @@ export function registerWriteTools(server: McpServer, client: WacrmClient): void
     {
       title: 'Create contact',
       description:
-        'Create a contact by phone number (E.164, required). Find-or-create: if a contact with that phone already exists, its name, email and company are left unchanged and any tags you pass are added to the tags it already has (none are removed). Optional: name, email, company, and tags (tag names, created if missing).',
+        'Create a contact by phone number (E.164, required). By default (unless upsert is true), if a contact with that phone already exists, its name, email and company are left unchanged and any tags you pass are added to the tags it already has (none are removed). Tags are additive and custom_fields apply on both create and match.',
       inputSchema: {
+        upsert: z.boolean().optional().describe('Refresh supplied name, email and company on a phone match. When true, tag additions skip automations on both create and match.'),
         phone: z.string().describe('Phone number in E.164 format, e.g. +14155550123.'),
         name: z.string().optional(),
         email: z.string().email().optional(),
         company: z.string().optional(),
+        custom_fields: customFields,
         tags: z.array(z.string()).optional().describe('Tag names; created if they do not exist. Added to an existing contact’s tags, never replacing them.'),
       },
       annotations: { title: 'Create contact', readOnlyHint: false, openWorldHint: true },
@@ -86,6 +90,7 @@ export function registerWriteTools(server: McpServer, client: WacrmClient): void
         name: z.string().optional(),
         email: z.string().email().optional(),
         company: z.string().optional(),
+        custom_fields: customFields,
         tags: z.array(z.string()).optional().describe('Replaces the contact’s tags.'),
       },
       annotations: { title: 'Update contact', readOnlyHint: false, openWorldHint: true },

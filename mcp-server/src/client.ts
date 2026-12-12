@@ -128,6 +128,7 @@ export class WacrmClient {
     limit?: number;
     cursor?: string;
     search?: string;
+    phone?: string;
     tag?: string;
   }): Promise<Paginated<unknown>> {
     return this.list('/contacts', query);

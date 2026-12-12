@@ -194,6 +194,11 @@ or phone) and `?tag=<tagId>`.
 }
 ```
 
+Use `?phone=%2B14155550123` for a phone lookup including trunk-prefix
+variants. Encode the leading plus. An empty list means no match.
+Phone lookups return `X-WACRM-Contact-Fields: 1` so integrations can detect
+servers that support this filter and custom field writes.
+
 ### `POST /api/v1/contacts`
 
 Create a contact. Scope: `contacts:write`. `phone` (E.164, leading `+`
@@ -201,10 +206,48 @@ and country code required — same rule as `POST /api/v1/messages`) is
 required; `name`, `email`, `company`, and `tags` (an array of tag names,
 created if missing) are optional. **Find-or-create by phone:** an existing
 match returns `200` with the existing contact; a new contact returns
-`201`. For an existing contact, `name`, `email` and `company` are left
+`201`. By default, for an existing contact, `name`, `email` and `company` are left
 unchanged and `tags` are **added** to the tags it already has (none are
 removed); use `PATCH` to replace its tags. The response body is the serialized contact (same shape as the
 list rows above).
+
+Set `upsert: true` to update supplied name, email and company on a match.
+Tags remain additive. Repeating the request uses the same normalized
+phone within the account. An exact match wins. If only trunk variants
+match and there is more than one, upserts and custom field writes by
+phone return `400` before writing. The response shape stays the same.
+With `upsert: true`, tag additions on both new and existing contacts
+skip `tag_added` automations. Normal POST and PATCH tag changes can
+trigger automations. Contact writes alone do not start a flow or broadcast.
+This import behavior does not opt anyone out of future broadcasts or
+automations triggered by incoming messages. Exclude `staff` from student
+campaigns and check inbound rules before importing.
+
+### Custom field writes on POST and PATCH
+
+Pass `custom_fields` keyed by existing Settings → Custom Fields names
+(case insensitive). POST applies these even on a match. Omitted fields
+are unchanged. Text is trimmed and null or blank clears a value (stored
+as SQL NULL). Contact request bodies are limited to 64 KiB, with up to
+100 non-blank tag names of at most 256 characters each.
+Unknown or ambiguous names and non-text values other than null give
+`400 bad_request` before any writes. Create missing fields in Settings.
+For example, create school and school_code as Text to retain leading zeros.
+
+```json
+{
+  "phone": "+14155550123",
+  "upsert": true,
+  "name": "Example",
+  "tags": ["staff"],
+  "custom_fields": { "school": "Example School", "school_code": "00123" }
+}
+```
+
+Contact, field and tag writes are separate operations. After a transient
+failure a contact may already exist without all its fields or tags.
+Retry the same upsert and reconcile any persistent errors before using
+the audience. The response omits custom field values.
 
 ### `GET` / `PATCH /api/v1/contacts/{id}`
 
