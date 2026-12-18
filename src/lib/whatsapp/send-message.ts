@@ -278,7 +278,7 @@ export async function sendMessageToConversation(
 
   // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
   if (isLegacyFormat(config.access_token)) {
-    void db
+    void supabaseAdmin()
       .from('whatsapp_config')
       .update({ access_token: encrypt(accessToken) })
       .eq('id', config.id)
@@ -350,6 +350,7 @@ export async function sendMessageToConversation(
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
+        accountId,
         templateName: templateName!,
         language: sendLanguage,
         template: templateRow ?? undefined,
@@ -364,6 +365,7 @@ export async function sendMessageToConversation(
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
+        accountId,
         kind: messageType as MediaKind,
         link: mediaUrl!,
         caption: contentText || undefined,
@@ -454,7 +456,8 @@ export async function sendMessageToConversation(
     await db
       .from('contacts')
       .update({ phone: workingPhone })
-      .eq('id', contact.id);
+      .eq('id', contact.id)
+      .eq('account_id', accountId);
   }
 
   // Persist the sent message. Field names MUST match the messages
@@ -523,7 +526,8 @@ export async function sendMessageToConversation(
       last_message_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     })
-    .eq('id', conversationId);
+    .eq('id', conversationId)
+    .eq('account_id', accountId);
 
   // Pause any active Flow run for this contact — the agent stepping in
   // is the strongest "yield, human is here" signal. Best-effort.

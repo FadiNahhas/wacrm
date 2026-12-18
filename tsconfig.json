@@ -10,6 +10,7 @@
     "module": "esnext",
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "jsx": "react-jsx",
     "incremental": true,
@@ -31,8 +32,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  // mcp-server is its own package (own package.json, tsconfig and
-  // dependencies); the root typecheck only resolved its SDK imports by
-  // accident of npm hoisting.
   "exclude": ["node_modules", "mcp-server"]
 }

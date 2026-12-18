@@ -57,6 +57,14 @@ describe('contactSearchFilter', () => {
     );
   });
 
+  it('keeps the combining marks in a contact name in both search paths', () => {
+    const name = 'दीपा';
+    expect(contactSearchFilter(name)).toBe(
+      `name.ilike.*${name}*,wa_profile_name.ilike.*${name}*`
+    );
+    expect(contactSearchPattern(name)).toBe(name);
+  });
+
   it("finds O'Brien", () => {
     expect(contactSearchFilter("O'Brien")).toBe("name.ilike.*O'Brien*,wa_profile_name.ilike.*O'Brien*");
   });
