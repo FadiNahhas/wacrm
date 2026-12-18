@@ -12,6 +12,7 @@ import {
   type AudienceConfig,
 } from '@/lib/broadcast-audience';
 import { normalizeKey } from '@/lib/contacts/dedupe';
+import { contactVariableValue } from '@/lib/broadcast-variables';
 import {
   acquireWizardDeliveryLease,
   renewWizardDeliveryLease,
@@ -19,7 +20,6 @@ import {
 } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { fetchAllInChunks, fetchAllPages } from '@/lib/supabase/paged-query';
 import { BroadcastRecipient, Contact, MessageTemplate } from '@/types';
-import { contactDisplayName } from '@/lib/contacts/display-name';
 import { getT } from '@/lib/i18n/translate';
 
 export type {
@@ -136,18 +136,7 @@ export function resolveVariables(
     const v = variables[key];
     if (v.type === 'static') return v.value;
 
-    if (v.type === 'field') {
-      const fieldMap: Record<string, string | undefined> = {
-        // Fall back through wa_profile_name → phone: `name` is null for
-        // any contact an operator hasn't named, and substituting an
-        // empty string would send "Hi ," to them.
-        name: contactDisplayName(contact),
-        phone: contact.phone,
-        email: contact.email,
-        company: contact.company,
-      };
-      return fieldMap[v.value] ?? '';
-    }
+    if (v.type === 'field') return contactVariableValue(contact, v.value) ?? '';
 
     // custom_field
     return customValues?.get(v.value) ?? '';
@@ -348,6 +337,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             tagIds: payload.audience.tagIds,
             customField: payload.audience.customField,
             excludeTagIds: payload.audience.excludeTagIds,
+            countryCode: payload.audience.countryCode,
           },
           status: 'sending',
           total_recipients: contacts.length,

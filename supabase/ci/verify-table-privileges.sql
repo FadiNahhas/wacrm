@@ -64,7 +64,7 @@ BEGIN
   FOR expected IN SELECT * FROM (VALUES
       ('account_invitations', 'SID', ''),
       ('accounts', 'SU', 'S'),
-      ('ai_configs', 'SIUD', 'S'),
+      ('ai_configs', 'SIUD', 'SU'),
       ('ai_knowledge_chunks', 'SID', 'S'),
       ('ai_knowledge_documents', 'SIUD', ''),
       ('ai_usage_log', 'S', 'I'),
@@ -98,7 +98,7 @@ BEGIN
       ('quick_replies', 'S', 'SIUD'),
       ('tags', 'SID', 'SID'),
       ('webhook_endpoints', '', 'SIUD'),
-      ('whatsapp_config', 'SIUD', 'SU')
+      ('whatsapp_config', 'SD', 'SIU')
   ) AS matrix(table_name, authenticated_ops, service_ops)
   LOOP
     table_oid := to_regclass(format('public.%I', expected.table_name));
@@ -123,6 +123,7 @@ BEGIN
       FOR op IN SELECT unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) LOOP
         IF position(left(op, 1) IN allowed) = 0
           AND NOT (role_name = 'authenticated' AND expected.table_name = 'notifications' AND op = 'UPDATE')
+          AND NOT (role_name = 'authenticated' AND expected.table_name = 'whatsapp_config' AND op = 'UPDATE')
           AND has_any_column_privilege(role_name, table_oid, op) THEN
           RAISE EXCEPTION 'Unexpected column % for % on %', op, role_name, expected.table_name;
         END IF;
@@ -137,6 +138,15 @@ BEGIN
         AND has_column_privilege('authenticated', a.attrelid, a.attnum, 'UPDATE')
     ) THEN
     RAISE EXCEPTION 'notifications must retain exactly UPDATE(read_at) for authenticated';
+  END IF;
+  IF NOT has_column_privilege('authenticated', 'public.whatsapp_config', 'mirror_inbound_media', 'UPDATE')
+    OR EXISTS (
+      SELECT 1 FROM pg_attribute a
+      WHERE a.attrelid = 'public.whatsapp_config'::regclass
+        AND a.attnum > 0 AND NOT a.attisdropped AND a.attname <> 'mirror_inbound_media'
+        AND has_column_privilege('authenticated', a.attrelid, a.attnum, 'UPDATE')
+    ) THEN
+    RAISE EXCEPTION 'whatsapp_config must retain exactly UPDATE(mirror_inbound_media) for authenticated';
   END IF;
 
   RAISE NOTICE 'Data API table privilege matrix passed (37 tables, 3 roles).';

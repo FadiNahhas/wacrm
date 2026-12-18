@@ -22,6 +22,7 @@ import {
   phonesMatch,
   phoneVariants,
 } from '@/lib/whatsapp/phone-utils';
+import { parseReferral, type ContactReferralSource } from '@/lib/contacts/referral-source';
 
 /** Row select that embeds the contact's tags for serialization. */
 export const CONTACT_SELECT = '*, contact_tags(tags(*))';
@@ -40,6 +41,8 @@ export interface ApiContact {
   company: string | null;
   avatar_url: string | null;
   tags: { id: string; name: string; color: string }[];
+  referral_source: ContactReferralSource | null;
+  referral_received_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -71,6 +74,8 @@ export function serializeContact(row: Record<string, unknown>): ApiContact {
       .map((j) => j.tags)
       .filter((t): t is NonNullable<RawTagJoin['tags']> => t != null)
       .map((t) => ({ id: t.id, name: t.name, color: t.color })),
+    referral_source: parseReferral(row.referral_source),
+    referral_received_at: (row.referral_received_at as string | null) ?? null,
     created_at: row.created_at as string,
     updated_at: row.updated_at as string,
   };
@@ -256,6 +261,15 @@ async function syncContactTags(
   tagNames: string[],
   mode: 'replace' | 'add' | 'import'
 ): Promise<void> {
+  const { data: owned, error: ownErr } = await db
+    .from('contacts')
+    .select('id')
+    .eq('id', contactId)
+    .eq('account_id', accountId)
+    .maybeSingle();
+  if (ownErr) throw new ContactError('Failed to read contact', 500);
+  if (!owned) throw new ContactError('Contact not found', 404);
+
   const { tagIdByKey } = await resolveImportTagIds(db, {
     accountId,
     userId: auditUserId,
