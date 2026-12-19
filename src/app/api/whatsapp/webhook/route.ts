@@ -160,7 +160,12 @@ interface WhatsAppWebhookEntry {
         id: string
         status: string
         timestamp: string
-        recipient_id: string
+        /** Omitted when sent to a BSUID whose phone number is unavailable. */
+        recipient_id?: string
+        /** Recipient's business-scoped user ID (BSUID). */
+        recipient_user_id?: string
+        /** Recipient's portfolio-level BSUID, when parent BSUIDs are enabled. */
+        recipient_parent_user_id?: string
         /**
          * Only present when `status === 'failed'`. Meta's reason for the
          * failure — `code` is a stable numeric error code (e.g. 131049),
@@ -456,7 +461,9 @@ async function handleStatusUpdate(
     id: string
     status: string
     timestamp: string
-    recipient_id: string
+    recipient_id?: string
+    recipient_user_id?: string
+    recipient_parent_user_id?: string
     errors?: MetaError[]
   },
   accountId: string | null
