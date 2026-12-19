@@ -33,6 +33,7 @@ describe('canAdvanceMessageStatus', () => {
 
   it('refuses statuses outside the messages CHECK constraint', () => {
     expect(canAdvanceMessageStatus('sent', 'deleted')).toBe(false)
+    expect(canAdvanceMessageStatus('read', 'played')).toBe(false)
     expect(canAdvanceMessageStatus('pending', 'sent')).toBe(false)
   })
 })

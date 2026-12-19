@@ -1601,6 +1601,28 @@ describe('status webhook: scoped to the receiving number', () => {
     await runStatusWebhook(DELIVERED)
     expect(h.dispatchWebhookEvent).not.toHaveBeenCalled()
   })
+
+  it('processes BSUID-only v24+ status webhooks where recipient_id and conversation are omitted', async () => {
+    h.applyMessageStatus.mockResolvedValue([{ id: 'm2', conversation_id: 'conv-10' }])
+
+    await runStatusWebhook({
+      id: 'wamid.BSUID1',
+      status: 'delivered',
+      timestamp: '1750030073',
+      recipient_user_id: 'US.13491208655302741918',
+    })
+
+    expect(h.applyMessageStatus).toHaveBeenCalledWith(
+      expect.anything(),
+      'acc-1',
+      expect.objectContaining({
+        wamid: 'wamid.BSUID1',
+        status: 'delivered',
+        failure: null,
+      }),
+    )
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('inbound webhook: first_inbound_message fires once', () => {
