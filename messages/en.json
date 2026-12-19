@@ -569,6 +569,25 @@
       "resumed": "AI resumed.",
       "updateError": "Couldn’t update the AI assistant.",
       "networkError": "Couldn’t reach the server."
+    },
+    "keyRelease": {
+      "title": "Key {key} needs your decision",
+      "reasons": {
+        "used_recently": "Last used {when}, on the day of the request or later.",
+        "released_recently": "The bot already released this key in the last 30 days.",
+        "no_activity_dates": "The key is active, but there are no activity dates.",
+        "device_blocked": "A device is blocked for this key.",
+        "not_active": "The key isn’t active on any device, so there’s nothing to release.",
+        "not_found": "This key doesn’t exist. Check it with the customer.",
+        "error": "The key system couldn’t be checked."
+      },
+      "release": "Release key",
+      "dismiss": "Dismiss",
+      "released": "Key released and the customer was told.",
+      "releasedNoReply": "Key released, but the message couldn’t be sent. Please tell the customer.",
+      "dismissed": "Request dismissed.",
+      "gone": "Someone already handled this request.",
+      "failed": "The key couldn’t be released. Try again."
     }
   },
   "PhoneCountrySelect": {

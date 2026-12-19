@@ -33,6 +33,7 @@ DECLARE
     'flow_run_events',
     'flow_runs',
     'flows',
+    'key_release_requests',
     'member_presence',
     'message_reactions',
     'message_templates',
@@ -86,6 +87,7 @@ BEGIN
       ('flow_run_events', 'S', 'SI'),
       ('flow_runs', 'S', 'SIU'),
       ('flows', 'S', 'SIUD'),
+      ('key_release_requests', '', 'SIU'),
       ('member_presence', 'S', ''),
       ('message_reactions', 'SIUD', 'SIUD'),
       ('message_templates', 'SIUD', 'SIU'),
@@ -149,6 +151,6 @@ BEGIN
     RAISE EXCEPTION 'whatsapp_config must retain exactly UPDATE(mirror_inbound_media) for authenticated';
   END IF;
 
-  RAISE NOTICE 'Data API table privilege matrix passed (37 tables, 3 roles).';
+  RAISE NOTICE 'Data API table privilege matrix passed (38 tables, 3 roles).';
 END
 $verify$;

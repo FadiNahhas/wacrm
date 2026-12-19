@@ -53,6 +53,7 @@ import {
 import { deleteAccountMedia } from "@/lib/storage/upload-media";
 import { TemplatePicker } from "./template-picker";
 import { AiThreadBanner } from "./ai-thread-banner";
+import { KeyReleaseBanner } from "./key-release-banner";
 import { buildReplyPreview } from "./reply-quote";
 import {
   renderTemplateBody,
@@ -1353,6 +1354,13 @@ export function MessageThread({
             onAssignChange(conversation.id, patch.assigned_agent_id ?? null);
           }
         }}
+      />
+
+      {/* Activation keys the key-release bot left for a person to decide. */}
+      <KeyReleaseBanner
+        conversationId={conversation.id}
+        refreshKey={`${messages.length}:${resyncToken ?? 0}`}
+        onReleased={onRefresh}
       />
 
       {/* Composer */}

@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   resumeAwaitingReply: vi.fn(),
   dispatchInboundToFlows: vi.fn(),
   dispatchInboundToAiReply: vi.fn(),
+  handleInboundKeyRequest: vi.fn(),
   dispatchWebhookEvent: vi.fn(),
   applyMessageStatus: vi.fn(),
   state: {
@@ -292,6 +293,9 @@ vi.mock('@/lib/flows/engine', () => ({
 vi.mock('@/lib/ai/auto-reply', () => ({
   dispatchInboundToAiReply: h.dispatchInboundToAiReply,
 }))
+vi.mock('@/lib/key-release/bot', () => ({
+  handleInboundKeyRequest: h.handleInboundKeyRequest,
+}))
 vi.mock('@/lib/webhooks/deliver', () => ({
   dispatchWebhookEvent: h.dispatchWebhookEvent,
 }))
@@ -422,6 +426,7 @@ beforeEach(() => {
   })
   h.dispatchInboundToFlows.mockResolvedValue({ consumed: false })
   h.resumeAwaitingReply.mockResolvedValue(false)
+  h.handleInboundKeyRequest.mockResolvedValue(false)
   h.dispatchInboundToAiReply.mockResolvedValue(undefined)
   h.dispatchWebhookEvent.mockResolvedValue(undefined)
   h.applyMessageStatus.mockResolvedValue([])
@@ -791,6 +796,60 @@ describe('inbound webhook: after() awaits automations (#368)', () => {
     expect(h.dispatchInboundToFlows).toHaveBeenCalledWith(expect.objectContaining({
       message: expect.objectContaining({ kind: 'text' }),
     }))
+  })
+})
+
+describe('inbound webhook: key-release bot', () => {
+  const KEY_MESSAGE = { ...TEXT_MESSAGE, text: { body: 'مفتاح التفعيل: TEST01' } }
+  const triggers = () =>
+    h.runAutomationsForTrigger.mock.calls.map((call) => (call[0] as { triggerType: string }).triggerType)
+
+  it('gives the bot the stored message and the time the customer sent it', async () => {
+    await runWebhook(KEY_MESSAGE)
+
+    expect(h.handleInboundKeyRequest).toHaveBeenCalledTimes(1)
+    expect(h.handleInboundKeyRequest.mock.calls[0][0]).toMatchObject({
+      accountId: 'acc-1',
+      conversationId: 'conv-1',
+      contactId: 'contact-1',
+      messageId: 'msg-1',
+      text: 'مفتاح التفعيل: TEST01',
+    })
+    const { receivedAt } = h.handleInboundKeyRequest.mock.calls[0][0] as { receivedAt: string | Date }
+    expect(new Date(receivedAt).getTime()).toBe(1700000000 * 1000)
+  })
+
+  it('sends no second answer once the bot has settled the request', async () => {
+    h.handleInboundKeyRequest.mockResolvedValue(true)
+    await runWebhook(KEY_MESSAGE)
+
+    expect(h.dispatchInboundToFlows).not.toHaveBeenCalled()
+    expect(h.dispatchInboundToAiReply).not.toHaveBeenCalled()
+    for (const trigger of ['first_inbound_message', 'new_message_received', 'keyword_match', 'interactive_reply']) {
+      expect(triggers()).not.toContain(trigger)
+    }
+  })
+
+  it('changes nothing when the bot leaves the message alone', async () => {
+    await runWebhook(KEY_MESSAGE)
+
+    expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
+    expect(triggers()).toEqual(expect.arrayContaining(['first_inbound_message', 'keyword_match']))
+  })
+
+  it('never sees a replayed delivery or a button tap', async () => {
+    h.state.messageUpsertResult = []
+    await runWebhook(KEY_MESSAGE)
+    h.state.messageUpsertResult = [{ id: 'msg-1' }]
+    h.state.afterCallbacks = []
+    await runWebhook({
+      ...TEXT_MESSAGE,
+      type: 'interactive',
+      text: undefined,
+      interactive: { type: 'button_reply', button_reply: { id: 'b1', title: 'مفتاح التفعيل: TEST01' } },
+    })
+
+    expect(h.handleInboundKeyRequest).not.toHaveBeenCalled()
   })
 })
 
