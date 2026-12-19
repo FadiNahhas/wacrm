@@ -18,3 +18,21 @@ export function extractLabeledActivationKey(text: string): string | null {
   const match = LABELED_KEY.exec(normalized) ?? LOOSE_LABELED_KEY.exec(normalized)
   return match?.[1]?.toUpperCase() ?? null
 }
+
+const MAX_KEYS_PER_MESSAGE = 5
+
+/**
+ * Every labelled key in a message, in the six-character form the key system
+ * uses. Families send one message for several books.
+ */
+export function extractLabeledActivationKeys(text: string): string[] {
+  const normalized = text.replace(BIDI_CONTROLS, '')
+  const keys = new Set<string>()
+  for (const pattern of [LABELED_KEY, LOOSE_LABELED_KEY]) {
+    for (const match of normalized.matchAll(new RegExp(pattern.source, 'giu'))) {
+      const key = match[1].replace(/-/g, '').toUpperCase()
+      if (/^[A-Z0-9]{6}$/.test(key)) keys.add(key)
+    }
+  }
+  return [...keys].slice(0, MAX_KEYS_PER_MESSAGE)
+}

@@ -569,6 +569,25 @@
       "resumed": "IA reanudada.",
       "updateError": "No se pudo actualizar el asistente de IA.",
       "networkError": "No se pudo conectar con el servidor."
+    },
+    "keyRelease": {
+      "title": "La clave {key} necesita tu decisión",
+      "reasons": {
+        "used_recently": "Último uso: {when}, el día de la solicitud o después.",
+        "released_recently": "El bot ya liberó esta clave en los últimos 30 días.",
+        "no_activity_dates": "La clave está activa, pero no hay fechas de actividad.",
+        "device_blocked": "Hay un dispositivo bloqueado para esta clave.",
+        "not_active": "La clave no está activa en ningún dispositivo, así que no hay nada que liberar.",
+        "not_found": "Esta clave no existe. Compruébala con el cliente.",
+        "error": "No se pudo consultar el sistema de claves."
+      },
+      "release": "Liberar clave",
+      "dismiss": "Descartar",
+      "released": "Clave liberada y cliente avisado.",
+      "releasedNoReply": "Clave liberada, pero no se pudo enviar el mensaje. Avisa al cliente.",
+      "dismissed": "Solicitud descartada.",
+      "gone": "Alguien ya atendió esta solicitud.",
+      "failed": "No se pudo liberar la clave. Inténtalo de nuevo."
     }
   },
   "PhoneCountrySelect": {

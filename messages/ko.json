@@ -569,6 +569,25 @@
       "resumed": "AI가 재개되었습니다.",
       "updateError": "AI 어시스턴트를 업데이트하지 못했습니다.",
       "networkError": "서버에 연결할 수 없습니다."
+    },
+    "keyRelease": {
+      "title": "키 {key}에 대한 결정이 필요합니다",
+      "reasons": {
+        "used_recently": "마지막 사용: {when} (요청 당일 또는 이후)",
+        "released_recently": "봇이 지난 30일 안에 이 키를 이미 해제했습니다.",
+        "no_activity_dates": "키가 활성 상태이지만 활동 날짜가 없습니다.",
+        "device_blocked": "이 키에 차단된 기기가 있습니다.",
+        "not_active": "키가 어떤 기기에서도 활성 상태가 아니어서 해제할 것이 없습니다.",
+        "not_found": "존재하지 않는 키입니다. 고객에게 확인하세요.",
+        "error": "키 시스템을 확인할 수 없습니다."
+      },
+      "release": "키 해제",
+      "dismiss": "닫기",
+      "released": "키를 해제하고 고객에게 알렸습니다.",
+      "releasedNoReply": "키를 해제했지만 메시지를 보내지 못했습니다. 고객에게 알려 주세요.",
+      "dismissed": "요청을 닫았습니다.",
+      "gone": "다른 사람이 이미 처리한 요청입니다.",
+      "failed": "키를 해제하지 못했습니다. 다시 시도하세요."
     }
   },
   "PhoneCountrySelect": {
