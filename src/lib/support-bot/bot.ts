@@ -487,7 +487,7 @@ class Turn {
 
 async function run(mode: SupportBotMode, request: SupportRequest): Promise<SupportResult> {
   try {
-    if (supportBotMode(request.accountId) !== mode) return LEFT
+    if (supportBotMode(request.accountId, request.contactId) !== mode) return LEFT
     return await new Turn(mode, request).run()
   } catch (error) {
     console.error('[support-bot] failed:', errorText(error))
