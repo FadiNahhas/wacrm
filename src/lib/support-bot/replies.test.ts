@@ -33,9 +33,20 @@ describe('buildReply', () => {
     for (const button of reply.buttons ?? []) expect(button.title.length).toBeLessThanOrEqual(20)
   })
 
+  it.each(REPLY_IDS)('%s is easy to read on a phone', (id) => {
+    for (const line of buildReply(id, { chapter, now }).text.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(150)
+      expect(line).toBe(line.trim())
+      // A link inside an Arabic sentence jumbles the line.
+      if (line.includes('http')) expect(line).toMatch(/^https:\/\/\S+$/)
+      // WhatsApp shows a lone * as a star.
+      expect(line.split('*').length % 2).toBe(1)
+    }
+  })
+
   it('names the chapter and grade for an exam topic, and needs one', () => {
     const { text, image } = buildReply('exam_topic', { chapter: 'g8-french-revolution', now })
-    expect(text).toContain('«الثّورة الفرنسيّة وإمبراطوريّة نابليون» من كتاب الصف الثامن')
+    expect(text).toContain('*«الثّورة الفرنسيّة وإمبراطوريّة نابليون»* من كتاب الصف الثامن')
     expect(image).toBe('review')
     expect(() => buildReply('exam_topic', { now })).toThrow()
   })
