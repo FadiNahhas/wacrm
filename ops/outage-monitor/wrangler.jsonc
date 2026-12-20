@@ -1,0 +1,20 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "wacrm-outage-monitor",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-01",
+  // No public address: it only runs on its schedule.
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["* * * * *"] },
+  "durable_objects": {
+    "bindings": [{ "name": "MONITOR", "class_name": "OutageMonitor" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OutageMonitor"] }],
+  "observability": { "enabled": true },
+  "vars": {
+    "HEALTH_URL": "https://wacrm-sage-beta.vercel.app/api/health",
+    "TIME_ZONE": "Asia/Jerusalem"
+  },
+  "secrets": { "required": ["DISCORD_WEBHOOK_URL", "DATABASE_DASHBOARD_URL"] }
+}

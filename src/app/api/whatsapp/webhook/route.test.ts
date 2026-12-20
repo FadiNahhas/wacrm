@@ -17,7 +17,11 @@ const h = vi.hoisted(() => ({
     firstInboundClaims: 0,
     /** Row `lookupInternalIdByMetaId` resolves for a `context.id`. */
     replyContextParent: null as { id: string } | null,
-    conversation: { id: 'conv-1', unread_count: 0, account_id: 'acc-1' },
+    conversation: { id: 'conv-1', unread_count: 0, account_id: 'acc-1' } as {
+      id: string
+      unread_count: number
+      account_id: string
+    } | null,
     upsertCalls: [] as { row: Record<string, unknown>; options: unknown }[],
     rpcCalls: [] as { name: string; args: Record<string, unknown> }[],
     afterCallbacks: [] as (() => Promise<void> | void)[],
@@ -46,8 +50,19 @@ const h = vi.hoisted(() => ({
     broadcastRecipient: null as { id: string; status: string } | null,
     /** Patches applied to that broadcast_recipients row. */
     recipientUpdates: [] as Record<string, unknown>[],
+    /** Errors the next calls resolve with, keyed by step. Consumed in order. */
+    dbErrors: {} as Record<string, ({ code?: string; message: string } | null)[]>,
+    /** Patches applied to a stored message, with the row id. */
+    messageUpdates: [] as { patch: Record<string, unknown>; id: unknown }[],
+    /** Holds every whatsapp_config lookup open until it settles. */
+    configGate: null as Promise<void> | null,
+    reactionUpserts: [] as Record<string, unknown>[],
   },
 }))
+
+function nextDbError(step: string) {
+  return h.state.dbErrors[step]?.shift() ?? null
+}
 
 vi.mock('next/server', () => ({
   after: (cb: () => Promise<void> | void) => {
@@ -65,9 +80,12 @@ vi.mock('@supabase/supabase-js', () => ({
         case 'whatsapp_config':
           return {
             select: (columns: string) => ({
-              eq: (_column: string, value: unknown) => {
+              eq: async (_column: string, value: unknown) => {
                 h.state.whatsappConfigLookups.push({ columns, value })
-                return Promise.resolve({
+                if (h.state.configGate) await h.state.configGate
+                const error = nextDbError('config')
+                if (error) return { data: null, error }
+                return {
                   data: [
                     {
                       id: 'cfg-1',
@@ -79,7 +97,7 @@ vi.mock('@supabase/supabase-js', () => ({
                     },
                   ],
                   error: null,
-                })
+                }
               },
             }),
             update: (patch: Record<string, unknown>) => {
@@ -100,13 +118,24 @@ vi.mock('@supabase/supabase-js', () => ({
               eq: () => ({
                 eq: () => ({
                   order: () => ({
-                    limit: () =>
-                      Promise.resolve({
-                        data: [h.state.conversation],
-                        error: null,
-                      }),
+                    limit: () => {
+                      const error = nextDbError('conversation')
+                      return Promise.resolve({
+                        data: error ? null : h.state.conversation ? [h.state.conversation] : [],
+                        error,
+                      })
+                    },
                   }),
                 }),
+              }),
+            }),
+            insert: () => ({
+              select: () => ({
+                single: () =>
+                  Promise.resolve({
+                    data: { id: 'conv-new', unread_count: 0, account_id: 'acc-1' },
+                    error: null,
+                  }),
               }),
             }),
             update: () => ({
@@ -194,12 +223,13 @@ vi.mock('@supabase/supabase-js', () => ({
             },
             insert: (row: Record<string, unknown>) => {
               h.state.contactInserts.push(row)
+              const error = nextDbError('createContact')
               return {
                 select: () => ({
                   single: () =>
                     Promise.resolve({
-                      data: { id: 'contact-new', ...row },
-                      error: null,
+                      data: error ? null : { id: 'contact-new', ...row },
+                      error,
                     }),
                 }),
               }
@@ -222,13 +252,28 @@ vi.mock('@supabase/supabase-js', () => ({
             // Idempotent insert: upsert(...).select('id')
             upsert: (row: Record<string, unknown>, options: unknown) => {
               h.state.upsertCalls.push({ row, options })
+              const error = nextDbError('message')
               return {
                 select: () =>
                   Promise.resolve({
-                    data: h.state.messageUpsertResult,
-                    error: null,
+                    data: error ? null : h.state.messageUpsertResult,
+                    error,
                   }),
               }
+            },
+            // mirrorMessageMedia: update({ media_url }).eq('id', …)
+            update: (patch: Record<string, unknown>) => ({
+              eq: (_column: string, id: unknown) => {
+                h.state.messageUpdates.push({ patch, id })
+                return Promise.resolve({ error: null })
+              },
+            }),
+          }
+        case 'message_reactions':
+          return {
+            upsert: (row: Record<string, unknown>) => {
+              h.state.reactionUpserts.push(row)
+              return Promise.resolve({ error: nextDbError('reaction') })
             },
           }
         default:
@@ -409,6 +454,10 @@ beforeEach(() => {
   h.state.configUpdates = []
   h.state.broadcastRecipient = null
   h.state.recipientUpdates = []
+  h.state.dbErrors = {}
+  h.state.messageUpdates = []
+  h.state.configGate = null
+  h.state.reactionUpserts = []
   mockFindExistingContact.mockResolvedValue({
     id: 'contact-1',
     name: 'Ada',
@@ -647,12 +696,22 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
     expect(h.state.storageUploads[0].path).toBe(
       'account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
     )
+    // Saved straight away, pointing at Meta…
     expect(h.state.upsertCalls[0].row).toMatchObject({
-      media_url:
-        '/api/media/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+      media_url: '/api/whatsapp/media/1234567890123456',
       // Meta's MIME type used to be discarded outright (`void mediaType`).
       media_type: 'image/jpeg',
     })
+    // …then pointed at our own copy.
+    expect(h.state.messageUpdates).toEqual([
+      {
+        id: 'msg-1',
+        patch: {
+          media_url:
+            '/api/media/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+        },
+      },
+    ])
   })
 
   it('falls back to the proxy URL when the upload is refused', async () => {
@@ -1252,6 +1311,7 @@ describe('inbound webhook: business-scoped user IDs (#519)', () => {
       expect.anything(),
       'acc-1',
       '15551230000',
+      { throwOnError: true },
     )
     expect(h.state.contactInserts).toHaveLength(0)
     expect(h.state.contactUpdates).toHaveLength(0)
@@ -1703,5 +1763,202 @@ describe('inbound webhook: first_inbound_message fires once', () => {
     h.state.messageUpsertResult = []
     await runWebhook()
     expect(h.state.firstInboundClaims).toBe(0)
+  })
+})
+
+describe('inbound webhook: saved before Meta is told "received"', () => {
+  const POOL_TIMEOUT = {
+    code: 'PGRST003',
+    message: 'Timed out acquiring connection from connection pool.',
+  }
+  const status = (res: unknown) =>
+    (res as { init?: { status?: number } }).init?.status
+  const drain = async () => {
+    for (const cb of h.state.afterCallbacks.splice(0)) await cb()
+  }
+  const SECOND_MESSAGE = { ...TEXT_MESSAGE, id: 'wamid.TEST2', text: { body: 'again' } }
+  const batchRequest = () =>
+    signedPost(
+      JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                field: 'messages',
+                value: {
+                  metadata: { phone_number_id: 'pn-1' },
+                  contacts: LEGACY_CONTACTS,
+                  messages: [TEXT_MESSAGE, SECOND_MESSAGE],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    )
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  it('has the message stored by the time it answers 200, and runs the bots afterwards', async () => {
+    const res = await POST(inboundRequest())
+
+    expect(status(res)).toBe(200)
+    expect(h.state.upsertCalls).toHaveLength(1)
+    expect(h.dispatchInboundToFlows).not.toHaveBeenCalled()
+
+    await drain()
+    expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['config', 'conversation', 'message'])(
+    'asks Meta to resend when the database is unreachable at the %s step',
+    async (step) => {
+      h.state.dbErrors[step] = [POOL_TIMEOUT]
+
+      const res = await POST(inboundRequest())
+      await drain()
+
+      expect(status(res)).toBe(503)
+      expect(h.dispatchInboundToFlows).not.toHaveBeenCalled()
+      expect(h.state.rpcCalls).toHaveLength(0)
+    },
+  )
+
+  it('asks Meta to resend when the contact cannot be looked up, without creating a second one', async () => {
+    mockFindExistingContact.mockRejectedValueOnce(POOL_TIMEOUT)
+
+    const res = await POST(inboundRequest())
+
+    expect(status(res)).toBe(503)
+    expect(h.state.contactInserts).toHaveLength(0)
+  })
+
+  it('asks Meta to resend when a new contact cannot be created', async () => {
+    mockFindExistingContact.mockResolvedValueOnce(null)
+    h.state.dbErrors.createContact = [POOL_TIMEOUT]
+
+    expect(status(await POST(inboundRequest()))).toBe(503)
+  })
+
+  it('processes the redelivery normally once the database is back', async () => {
+    h.state.dbErrors.message = [POOL_TIMEOUT]
+    expect(status(await POST(inboundRequest()))).toBe(503)
+    await drain()
+
+    expect(status(await POST(inboundRequest()))).toBe(200)
+    await drain()
+
+    expect(h.state.rpcCalls).toHaveLength(1)
+    expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
+  })
+
+  it('still runs the bots for the message that was saved when its neighbour was not', async () => {
+    h.state.dbErrors.message = [null, POOL_TIMEOUT]
+
+    const res = await POST(batchRequest())
+    await drain()
+
+    expect(status(res)).toBe(503)
+    expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
+    expect(h.dispatchInboundToFlows.mock.calls[0][0].message.meta_message_id).toBe('wamid.TEST1')
+  })
+
+  it('carries on with the rest of the batch when the first message fails', async () => {
+    h.state.dbErrors.message = [POOL_TIMEOUT]
+
+    const res = await POST(batchRequest())
+    await drain()
+
+    expect(status(res)).toBe(503)
+    expect(h.dispatchInboundToFlows.mock.calls[0][0].message.meta_message_id).toBe('wamid.TEST2')
+  })
+
+  it('does not ask for a resend of a row the database will never accept', async () => {
+    h.state.dbErrors.message = [{ code: '23514', message: 'violates check constraint' }]
+
+    expect(status(await POST(inboundRequest()))).toBe(200)
+  })
+
+  it('stops waiting on a hung database, and still runs the bots if the save lands late', async () => {
+    vi.useFakeTimers()
+    try {
+      let release = () => {}
+      h.state.configGate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+
+      const pending = POST(inboundRequest())
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(status(await pending)).toBe(503)
+
+      release()
+      const draining = drain()
+      await vi.runAllTimersAsync()
+      await draining
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(h.state.upsertCalls).toHaveLength(1)
+    expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
+  })
+
+  it('announces a new conversation even when saving its first message fails', async () => {
+    h.state.conversation = null
+    h.state.dbErrors.message = [POOL_TIMEOUT]
+
+    await POST(inboundRequest())
+    await drain()
+
+    expect(h.dispatchWebhookEvent.mock.calls.map((call) => call[2])).toEqual([
+      'conversation.created',
+    ])
+  })
+
+  it('asks Meta to resend a status when its account cannot be resolved', async () => {
+    h.state.dbErrors.config = [POOL_TIMEOUT]
+
+    const res = await runStatusWebhook({
+      id: 'wamid.OUT',
+      status: 'delivered',
+      timestamp: '1700000000',
+    })
+
+    expect(status(res)).toBe(503)
+    expect(h.applyMessageStatus).not.toHaveBeenCalled()
+  })
+
+  it('asks Meta to resend a reaction that could not be stored', async () => {
+    h.state.replyContextParent = { id: 'msg-0' }
+    h.state.dbErrors.reaction = [POOL_TIMEOUT]
+    const reaction = {
+      id: 'wamid.REACT',
+      from: '15551230000',
+      timestamp: '1700000000',
+      type: 'reaction',
+      reaction: { message_id: 'wamid.OUT', emoji: '👍' },
+    }
+
+    expect(status(await POST(inboundRequest(reaction)))).toBe(503)
+    expect(status(await POST(inboundRequest(reaction)))).toBe(200)
+    expect(h.state.reactionUpserts).toHaveLength(2)
+  })
+
+  it('answers Meta without waiting for a photo to be copied', async () => {
+    const res = await POST(
+      inboundRequest({
+        id: 'wamid.IMG2',
+        from: '15551230000',
+        timestamp: '1700000000',
+        type: 'image',
+        image: { id: '1234567890123456', mime_type: 'image/jpeg' },
+      }),
+    )
+
+    expect(status(res)).toBe(200)
+    expect(mockGetMediaUrl).not.toHaveBeenCalled()
+    await drain()
+    expect(h.state.messageUpdates).toHaveLength(1)
   })
 })
