@@ -291,6 +291,14 @@ describe("resuming a wait that requires a human reply check", () => {
       expect(h.state.pending[0].status).toBe("done");
     });
 
+    it("is not repeated for a contact who is live during the preview", async () => {
+      vi.stubEnv("SUPPORT_BOT_MODE", "preview");
+      vi.stubEnv("SUPPORT_BOT_LIVE_CONTACT_IDS", "c1");
+      h.state.messages = [followUp()];
+      await resumePendingExecution({ ...pending });
+      expect(engineSendText).not.toHaveBeenCalled();
+    });
+
     it.each([
       ["the bot is in preview", () => vi.stubEnv("SUPPORT_BOT_MODE", "preview"), {}],
       ["the bot belongs to another account", () => vi.stubEnv("SUPPORT_BOT_ACCOUNT_ID", "other"), {}],

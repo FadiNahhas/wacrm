@@ -500,6 +500,20 @@ describe('preview', () => {
     expect(rows()).toMatchObject([{ mode: 'preview', status: 'settled' }])
     untouched()
   })
+  it('answers a contact who is live for real, and records it once', async () => {
+    vi.stubEnv('SUPPORT_BOT_LIVE_CONTACT_IDS', 'contact-1')
+    message('m1', 'وين صفحات الكتاب')
+    expect(await finish(handleSupportMessage(request('m1', 'وين صفحات الكتاب')))).toEqual(DONE)
+    await finish(previewSupportMessage(request('m1', 'وين صفحات الكتاب')))
+    expect(h.send).toHaveBeenCalledTimes(1)
+    expect(rows()).toMatchObject([{ mode: 'live', status: 'sent' }])
+  })
+  it('leaves everyone else in preview', async () => {
+    vi.stubEnv('SUPPORT_BOT_LIVE_CONTACT_IDS', 'contact-2')
+    message('m1', 'سؤال')
+    expect(await finish(handleSupportMessage(request('m1', 'سؤال')))).toEqual(LEFT)
+    untouched()
+  })
   it('does nothing when the bot is live or off', async () => {
     vi.stubEnv('SUPPORT_BOT_MODE', 'live')
     await preview('سؤال')

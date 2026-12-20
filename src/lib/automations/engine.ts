@@ -263,12 +263,12 @@ async function shouldCancelWaitAfterAgentReply(
  */
 async function followUpSentToday(
   automation: Automation,
-  pending: { context: AutomationContext },
+  pending: { contact_id: string | null; context: AutomationContext },
   next: ResumePoint,
 ): Promise<boolean> {
   const conversationId = pending.context?.conversation_id
   if (!pending.context?.cancel_if_agent_replied_since || !conversationId) return false
-  if (supportBotMode(automation.account_id) !== 'live') return false
+  if (supportBotMode(automation.account_id, pending.contact_id) !== 'live') return false
 
   const db = supabaseAdmin()
   const { data: steps, error } = await db
