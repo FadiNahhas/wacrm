@@ -993,8 +993,8 @@ async function processSavedMessage({
   // A labelled activation key is a request to free a book. When the bot
   // settles it completely, the welcome menu, flows, automations and AI stay
   // quiet, so the customer gets one answer. Never throws.
-  const keyRequestHandled = interactiveReplyId
-    ? false
+  const keyResult = interactiveReplyId
+    ? 'none'
     : await handleInboundKeyRequest({
         accountId,
         userId: configOwnerUserId,
@@ -1004,6 +1004,7 @@ async function processSavedMessage({
         text: contentText ?? '',
         receivedAt,
       })
+  const keyRequestHandled = keyResult === 'settled'
 
   // ============================================================
   // Flow runner dispatch.

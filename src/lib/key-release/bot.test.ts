@@ -39,7 +39,7 @@ vi.mock('@/lib/automations/admin-client', () => ({
 vi.mock('@/lib/automations/meta-send', () => ({ engineSendText: h.send }))
 vi.mock('@/lib/webhooks/pinned-fetch', () => ({ pinnedFetch: h.alert }))
 
-import { handleInboundKeyRequest } from './bot'
+import { handleInboundKeyRequest, hasLabeledKeyOrMarketingCopy } from './bot'
 import { decideKeyRequest } from './staff'
 
 const OLD = '2026-12-01T08:00:00Z'
@@ -123,7 +123,7 @@ afterEach(() => {
 
 describe('handleInboundKeyRequest', () => {
   it('releases an idle key, sends the usual reply and settles the message', async () => {
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(true)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('settled')
     expect(released()).toMatchObject([{ auth: 'Bearer bot.v1.test', body: { key: 'ABC123', expectedVersion: '3' } }])
     expect(h.send).toHaveBeenCalledTimes(1)
     expect(h.send.mock.calls[0][0].text).toMatch(/^تم تحرير مفتاحك، يمكنك تفعيله على جهازك\./)
@@ -133,7 +133,7 @@ describe('handleInboundKeyRequest', () => {
 
   it('asks staff instead of releasing a key used today', async () => {
     lookups.ABC123 = [key(TODAY)]
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(false)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('needs_staff')
     expect(released()).toHaveLength(0)
     expect(h.send).not.toHaveBeenCalled()
     expect(h.updates[0]).toMatchObject({ status: 'pending', reason: 'used_recently' })
@@ -144,7 +144,7 @@ describe('handleInboundKeyRequest', () => {
 
   it('preview records the decision and does nothing else', async () => {
     vi.stubEnv('KEY_RELEASE_BOT_MODE', 'preview')
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(false)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('none')
     expect(h.updates[0]).toMatchObject({ status: 'preview', reason: 'release' })
     expect(released()).toHaveLength(0)
     expect(h.send).not.toHaveBeenCalled()
@@ -159,38 +159,49 @@ describe('handleInboundKeyRequest', () => {
     ['the address is not https', 'KEY_SYSTEM_API_URL', 'http://keys.example.com'],
   ])('does nothing when %s', async (_name, variable, value) => {
     vi.stubEnv(variable, value)
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(false)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('none')
     expect(calls).toHaveLength(0)
     expect(h.inserts).toHaveLength(0)
   })
 
   it('ignores messages without a labelled key, and expired marketing copies', async () => {
-    expect(await handleInboundKeyRequest(request('ABC123'))).toBe(false)
+    expect(await handleInboundKeyRequest(request('ABC123'))).toBe('none')
     expect(
       await handleInboundKeyRequest(
         request('أحتاج مساعدة في مفتاح التفعيل ABC123. تظهر لي رسالة: انتهت صلاحية النسخة التسويقية'),
       ),
-    ).toBe(false)
+    ).toBe('none')
+    expect(calls).toHaveLength(0)
+  })
+
+  it('checks an unlabelled key only when the caller names it', async () => {
+    expect(await handleInboundKeyRequest({ ...request('ABC123'), unlabeledKeys: ['ABC123'] })).toBe('settled')
+    expect(released().map((call) => call.body.key)).toEqual(['ABC123'])
+  })
+
+  it('leaves a marketing copy alone even when a key is named', async () => {
+    const text = 'انتهت صلاحية النسخة التسويقية ABC123'
+    expect(await handleInboundKeyRequest({ ...request(text), unlabeledKeys: ['ABC123'] })).toBe('none')
     expect(calls).toHaveLength(0)
   })
 
   it('does not release when the request cannot be recorded, such as a repeated delivery', async () => {
     h.insertError = { message: 'duplicate key value' }
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(false)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('none')
     expect(calls).toHaveLength(0)
   })
 
   it('decides again when the key changed between lookup and release', async () => {
     lookups.ABC123 = [key(OLD), key(TODAY)]
     releases = [{ status: 409, body: { code: 'KEY_STATE_CHANGED' } }]
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(false)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('needs_staff')
     expect(released()).toHaveLength(1)
     expect(h.updates[0]).toMatchObject({ status: 'pending', reason: 'used_recently' })
   })
 
   it('stays quiet when the same request arrives again after a release', async () => {
     lookups.ABC123 = [free('2026-12-20T06:58:00Z')]
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(true)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('settled')
     expect(h.send).not.toHaveBeenCalled()
     expect(h.alert).not.toHaveBeenCalled()
   })
@@ -201,7 +212,7 @@ describe('handleInboundKeyRequest', () => {
     ['the answer has no activity data', { body: { key: { used: true, version: '1' }, devices: [] } }],
   ])('asks staff when %s', async (_name, reply) => {
     lookups.ABC123 = [reply]
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(false)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('needs_staff')
     expect(released()).toHaveLength(0)
     expect(h.updates[0]).toMatchObject({ status: 'pending', reason: 'error' })
   })
@@ -209,7 +220,7 @@ describe('handleInboundKeyRequest', () => {
   it('handles several books, naming the freed ones when others wait', async () => {
     lookups = { ABC123: [key(OLD)], XYZ789: [key(TODAY)] }
     const text = 'لا أستطيع نقل كتبي\nمفتاح التفعيل: ABC123\nمفتاح التفعيل: XYZ789'
-    expect(await handleInboundKeyRequest(request(text))).toBe(false)
+    expect(await handleInboundKeyRequest(request(text))).toBe('needs_staff')
     expect(released().map((call) => call.body.key)).toEqual(['ABC123'])
     expect(h.send.mock.calls[0][0].text).toContain('تم تحرير المفتاح ABC123')
     expect(h.send.mock.calls[0][0].text).not.toContain('XYZ789')
@@ -217,9 +228,20 @@ describe('handleInboundKeyRequest', () => {
 
   it('tells staff when the key was freed but the reply failed', async () => {
     h.send.mockRejectedValue(new Error('Meta down'))
-    expect(await handleInboundKeyRequest(request(ASK))).toBe(false)
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('needs_staff')
     expect(h.updates[0]).toMatchObject({ status: 'released' })
     expect(JSON.parse(h.alert.mock.calls[0][1].body).content).toContain('the customer could not be told')
+  })
+})
+
+describe('hasLabeledKeyOrMarketingCopy', () => {
+  it.each([
+    [ASK, true],
+    ['انتهت صلاحية النسخة التسويقية', true],
+    ['ABC123', false],
+    ['أريد ملخص الفصل', false],
+  ])('%s -> %s', (text, expected) => {
+    expect(hasLabeledKeyOrMarketingCopy(text)).toBe(expected)
   })
 })
 

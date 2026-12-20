@@ -475,7 +475,7 @@ beforeEach(() => {
   })
   h.dispatchInboundToFlows.mockResolvedValue({ consumed: false })
   h.resumeAwaitingReply.mockResolvedValue(false)
-  h.handleInboundKeyRequest.mockResolvedValue(false)
+  h.handleInboundKeyRequest.mockResolvedValue('none')
   h.dispatchInboundToAiReply.mockResolvedValue(undefined)
   h.dispatchWebhookEvent.mockResolvedValue(undefined)
   h.applyMessageStatus.mockResolvedValue([])
@@ -879,7 +879,7 @@ describe('inbound webhook: key-release bot', () => {
   })
 
   it('sends no second answer once the bot has settled the request', async () => {
-    h.handleInboundKeyRequest.mockResolvedValue(true)
+    h.handleInboundKeyRequest.mockResolvedValue('settled')
     await runWebhook(KEY_MESSAGE)
 
     expect(h.dispatchInboundToFlows).not.toHaveBeenCalled()
@@ -889,7 +889,8 @@ describe('inbound webhook: key-release bot', () => {
     }
   })
 
-  it('changes nothing when the bot leaves the message alone', async () => {
+  it.each(['none', 'needs_staff'])('changes nothing when the bot answers %s', async (result) => {
+    h.handleInboundKeyRequest.mockResolvedValue(result)
     await runWebhook(KEY_MESSAGE)
 
     expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
