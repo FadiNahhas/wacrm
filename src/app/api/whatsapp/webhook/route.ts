@@ -2,7 +2,7 @@ import { NextResponse, after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { markRegisteredFromInbound } from '@/lib/whatsapp/registration-from-inbound'
-import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
+import { getMediaUrl } from '@/lib/whatsapp/meta-api'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import {
@@ -36,6 +36,12 @@ import {
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import {
+  PERSIST_DEADLINE_MS,
+  throwIfRetryable,
+  withDeadline,
+  type FollowUp,
+} from '@/lib/whatsapp/inbound-persistence'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -289,27 +295,44 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
   }
 
-  // Process AFTER the response so we ack Meta within their ~20s timeout
-  // (a slow ack triggers Meta retries + duplicate inserts), while still
-  // guaranteeing the work runs to completion.
+  // Save first, answer second, do the slow rest afterwards.
   //
-  // This MUST use `after()` rather than a detached `processWebhook(body)`
-  // promise: on serverless platforms (we run on Vercel) the function can
-  // be frozen or terminated the moment the response is sent, so a floating
-  // promise's DB writes are not guaranteed to finish. That dropped a
-  // non-deterministic *subset* of inbound messages — contacts/conversations
-  // were created but the message insert never landed, leaving conversations
-  // that show in the inbox with an empty thread, and no logs to explain it
-  // (see issue #301). `after()` hands the callback to the runtime, which
-  // keeps the function alive until it resolves (within the route's
-  // maxDuration).
+  // Meta redelivers anything not answered with a 200, so a message that
+  // could not be saved is answered 503 and comes back once the database
+  // does. Only the save is awaited here: media copies, bots, automations
+  // and webhooks stay out of the way, because a slow answer also triggers
+  // a redelivery.
+  //
+  // The rest MUST use `after()` rather than a detached promise: on
+  // serverless platforms (we run on Vercel) the function can be frozen or
+  // terminated the moment the response is sent (see issue #301). `after()`
+  // hands the callback to the runtime, which keeps the function alive until
+  // it resolves (within the route's maxDuration).
+  //
+  // It runs whatever we answer. A message saved alongside one that failed,
+  // or saved just past the deadline, is a duplicate when Meta redelivers
+  // it, so this is the only chance to run its follow-ups.
+  const persisting = persistWebhook(body, signer)
   after(async () => {
-    try {
-      await processWebhook(body, signer)
-    } catch (error) {
-      console.error('Error processing webhook:', error)
+    const { followUps } = await persisting
+    for (const followUp of followUps) {
+      try {
+        await followUp()
+      } catch (error) {
+        console.error('Error processing webhook:', error)
+      }
     }
   })
+
+  const outcome = await withDeadline(persisting, PERSIST_DEADLINE_MS, null)
+  if (!outcome || outcome.unsaved > 0) {
+    console.error(
+      outcome
+        ? `[webhook] ${outcome.unsaved} item(s) could not be saved; asking Meta to redeliver`
+        : '[webhook] saving took too long; asking Meta to redeliver'
+    )
+    return NextResponse.json({ error: 'Not saved, please retry' }, { status: 503 })
+  }
 
   return NextResponse.json({ status: 'received' }, { status: 200 })
 }
@@ -326,6 +349,7 @@ async function resolveAccountForPhoneNumber(
 
   if (error) {
     console.error('Error resolving account for status update:', phoneNumberId, error)
+    throwIfRetryable('resolve account for status update', error)
     return null
   }
   if (!data || data.length !== 1) {
@@ -344,116 +368,154 @@ function metaTimestampToIso(timestamp: string): string | null {
   return Number.isFinite(seconds) ? new Date(seconds * 1000).toISOString() : null
 }
 
-async function processWebhook(
+interface PersistOutcome {
+  /** Runs after the answer, in order. */
+  followUps: FollowUp[]
+  /** Items Meta has to send again. */
+  unsaved: number
+}
+
+/**
+ * Save everything in a delivery. Never rejects: each item that could not be
+ * saved is counted, and one failing item does not stop the others.
+ */
+async function persistWebhook(
   body: { entry?: WhatsAppWebhookEntry[] },
   signer: WebhookSigner
-) {
-  if (!body.entry) return
-
-  for (const entry of body.entry) {
-    for (const change of entry.changes) {
-      // Template-lifecycle events (status / quality / components
-      // updates from Meta) come in on a different change.field and
-      // have a different value shape — route them through the
-      // dedicated handler. Skip the messaging branches below so we
-      // don't try to read message-shaped fields off a template event.
-      if (isTemplateWebhookField(change.field)) {
-        await handleTemplateWebhookChange(
-          {
-            field: change.field,
-            value: change.value as unknown,
-            wabaId: entry.id,
-            signer,
-          },
-          supabaseAdmin(),
-        )
-        continue
-      }
-
-      const value = change.value
-
-      // Handle status updates
-      if (value.statuses) {
-        const statusAccountId = await resolveAccountForPhoneNumber(
-          value.metadata?.phone_number_id,
-          signer
-        )
-        for (const status of value.statuses) {
-          await handleStatusUpdate(status, statusAccountId)
-        }
-      }
-
-      // Handle incoming messages
-      if (!value.messages || !value.contacts) continue
-
-      const phoneNumberId = value.metadata.phone_number_id
-
-      // Find user's config by phone_number_id. `.single()` returns
-      // PGRST116 for both 0 rows AND ≥2 rows — distinguish them so
-      // operators see the real cause in logs. ≥2 rows shouldn't happen
-      // post-migration 013 (UNIQUE constraint), but a row created
-      // before the constraint, or a race, would still surface here.
-      const { data: configRows, error: configError } = await supabaseAdmin()
-        .from('whatsapp_config')
-        .select('*')
-        .eq('phone_number_id', phoneNumberId)
-
-      if (configError) {
-        console.error(
-          'Error fetching whatsapp_config for phone_number_id:',
-          phoneNumberId,
-          configError
-        )
-        continue
-      }
-
-      if (!configRows || configRows.length === 0) {
-        console.error('No config found for phone_number_id:', phoneNumberId)
-        continue
-      }
-
-      if (configRows.length > 1) {
-        console.error(
-          `Multiple configs (${configRows.length}) found for phone_number_id:`,
-          phoneNumberId,
-          '— inbound message dropped. Resolve duplicates so each number maps to a single account.',
-          'Account owners:',
-          configRows.map((r: { account_id: string; user_id: string }) => `${r.account_id} (admin ${r.user_id})`)
-        )
-        continue
-      }
-
-      const config = configRows[0]
-      if (!(await isSignedByAccountApp(supabaseAdmin(), config, signer))) continue
-
-      if (!config.registered_at) {
-        await markRegisteredFromInbound(supabaseAdmin(), config.id)
-      }
-
-      const decryptedAccessToken = decrypt(config.access_token)
-
-      for (let i = 0; i < value.messages.length; i++) {
-        const message = value.messages[i]
-        const contact = value.contacts[i] || value.contacts[0]
-
-        await processMessage(
-          message,
-          contact,
-          // Tenancy — drives every contact / conversation lookup
-          // and the engines' active-row dispatch.
-          config.account_id,
-          // Audit / sender-of-record — used as the user_id on row
-          // inserts that need it for NOT NULL FK compliance. Always
-          // the admin who saved the WhatsApp config.
-          config.user_id,
-          decryptedAccessToken,
-          // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
-          // read before migration 039 lands would have it undefined,
-          // and losing attachments is the failure mode worth avoiding.
-          config.mirror_inbound_media !== false
-        )
-      }
+): Promise<PersistOutcome> {
+  const outcome: PersistOutcome = { followUps: [], unsaved: 0 }
+  const attempt = async (work: () => Promise<void>) => {
+    try {
+      await work()
+    } catch (error) {
+      outcome.unsaved++
+      console.error('[webhook] not saved:', error)
     }
+  }
+
+  for (const entry of body.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      await attempt(() => persistChange(entry, change, signer, outcome.followUps, attempt))
+    }
+  }
+  return outcome
+}
+
+async function persistChange(
+  entry: WhatsAppWebhookEntry,
+  change: WhatsAppWebhookEntry['changes'][number],
+  signer: WebhookSigner,
+  followUps: FollowUp[],
+  attempt: (work: () => Promise<void>) => Promise<void>
+) {
+  // Template-lifecycle events (status / quality / components
+  // updates from Meta) come in on a different change.field and
+  // have a different value shape — route them through the
+  // dedicated handler. Skip the messaging branches below so we
+  // don't try to read message-shaped fields off a template event.
+  if (isTemplateWebhookField(change.field)) {
+    followUps.push(() =>
+      handleTemplateWebhookChange(
+        {
+          field: change.field,
+          value: change.value as unknown,
+          wabaId: entry.id,
+          signer,
+        },
+        supabaseAdmin(),
+      )
+    )
+    return
+  }
+
+  const value = change.value
+
+  // Handle status updates
+  if (value.statuses) {
+    const statusAccountId = await resolveAccountForPhoneNumber(
+      value.metadata?.phone_number_id,
+      signer
+    )
+    for (const status of value.statuses) {
+      followUps.push(() => handleStatusUpdate(status, statusAccountId))
+    }
+  }
+
+  // Handle incoming messages
+  if (!value.messages || !value.contacts) return
+
+  const phoneNumberId = value.metadata.phone_number_id
+
+  // Find user's config by phone_number_id. `.single()` returns
+  // PGRST116 for both 0 rows AND ≥2 rows — distinguish them so
+  // operators see the real cause in logs. ≥2 rows shouldn't happen
+  // post-migration 013 (UNIQUE constraint), but a row created
+  // before the constraint, or a race, would still surface here.
+  const { data: configRows, error: configError } = await supabaseAdmin()
+    .from('whatsapp_config')
+    .select('*')
+    .eq('phone_number_id', phoneNumberId)
+
+  if (configError) {
+    console.error(
+      'Error fetching whatsapp_config for phone_number_id:',
+      phoneNumberId,
+      configError
+    )
+    throwIfRetryable('look up the receiving number', configError)
+    return
+  }
+
+  if (!configRows || configRows.length === 0) {
+    console.error('No config found for phone_number_id:', phoneNumberId)
+    return
+  }
+
+  if (configRows.length > 1) {
+    console.error(
+      `Multiple configs (${configRows.length}) found for phone_number_id:`,
+      phoneNumberId,
+      '— inbound message dropped. Resolve duplicates so each number maps to a single account.',
+      'Account owners:',
+      configRows.map((r: { account_id: string; user_id: string }) => `${r.account_id} (admin ${r.user_id})`)
+    )
+    return
+  }
+
+  const config = configRows[0]
+  if (!(await isSignedByAccountApp(supabaseAdmin(), config, signer))) return
+
+  if (!config.registered_at) {
+    followUps.push(() => markRegisteredFromInbound(supabaseAdmin(), config.id))
+  }
+
+  const messages = value.messages
+  const contacts = value.contacts
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]
+    const contact = contacts[i] || contacts[0]
+
+    await attempt(() =>
+      persistMessage(
+        message,
+        contact,
+        // Tenancy — drives every contact / conversation lookup
+        // and the engines' active-row dispatch.
+        config.account_id,
+        // Audit / sender-of-record — used as the user_id on row
+        // inserts that need it for NOT NULL FK compliance. Always
+        // the admin who saved the WhatsApp config.
+        config.user_id,
+        // Still encrypted: only the media copy needs it, and a token that
+        // cannot be decrypted must not cost us the message.
+        config.access_token,
+        // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
+        // read before migration 039 lands would have it undefined,
+        // and losing attachments is the failure mode worth avoiding.
+        config.mirror_inbound_media !== false,
+        followUps
+      )
+    )
   }
 }
 
@@ -560,6 +622,7 @@ async function lookupInternalIdByMetaId(
     .maybeSingle()
   if (error) {
     console.error('[webhook] lookupInternalIdByMetaId failed:', error.message)
+    throwIfRetryable('look up the message replied to', error)
     return null
   }
   return data?.id ?? null
@@ -570,8 +633,9 @@ async function lookupInternalIdByMetaId(
  * they're per-(target, actor) state. We upsert / delete on
  * `message_reactions`, never write a row into `messages`.
  *
- * Best-effort: a missing parent (we never received it) is logged and
- * skipped so the webhook still acks 200 to Meta.
+ * A missing parent (we never received it) is logged and skipped so the
+ * webhook still acks 200 to Meta. Both writes are idempotent, so a database
+ * failure asks for a redelivery instead.
  */
 async function handleReaction(
   message: WhatsAppMessage,
@@ -603,6 +667,7 @@ async function handleReaction(
       .eq('actor_id', contactId)
     if (delError) {
       console.error('[webhook] reaction delete failed:', delError.message)
+      throwIfRetryable('remove a reaction', delError)
     }
     return
   }
@@ -621,10 +686,15 @@ async function handleReaction(
     )
   if (upsertError) {
     console.error('[webhook] reaction upsert failed:', upsertError.message)
+    throwIfRetryable('save a reaction', upsertError)
   }
 }
 
-async function processMessage(
+/**
+ * Save one inbound message, and queue everything that follows from it.
+ * Throws when it was not saved and a redelivery could still succeed.
+ */
+async function persistMessage(
   message: WhatsAppMessage,
   contact: WaContactPayload | undefined,
   // Tenancy. Resolved from the matched whatsapp_config row; every
@@ -635,10 +705,11 @@ async function processMessage(
   // (contacts, conversations). Always the admin who saved the
   // WhatsApp config; the choice is arbitrary post-017 but stable.
   configOwnerUserId: string,
-  accessToken: string,
+  encryptedAccessToken: string,
   // Per-account opt-out for the inbound-media mirror (migration 039).
-  // See parseMessageContent for what it turns off.
-  mirrorMedia: boolean
+  // See mirrorMessageMedia for what it turns off.
+  mirrorMedia: boolean,
+  followUps: FollowUp[]
 ) {
   // Phone number OR business-scoped user ID — Meta sends only the
   // latter for a sender who has adopted a WhatsApp username (#519).
@@ -664,12 +735,14 @@ async function processMessage(
   const contactRecord = contactOutcome.contact
 
   if (message.referral && !contactRecord.referral_source) {
-    await captureReferralSource(
-      supabaseAdmin(),
-      contactRecord.id,
-      message.referral,
-      message.timestamp
-    )
+    followUps.push(async () => {
+      await captureReferralSource(
+        supabaseAdmin(),
+        contactRecord.id,
+        message.referral,
+        message.timestamp
+      )
+    })
   }
 
   // Find or create conversation
@@ -681,20 +754,23 @@ async function processMessage(
   if (!convResult) return
   const conversation = convResult.conversation
 
-  // Emit conversation.created as soon as the thread is opened — BEFORE
-  // the reaction short-circuit below — so a conversation first opened by
-  // a reaction still fires the event, and a subscriber always sees the
-  // thread open before its first message.received.
+  // Queue conversation.created as soon as the thread is opened — BEFORE
+  // the reaction short-circuit and the message insert below — so a
+  // conversation first opened by a reaction still fires the event, a
+  // subscriber always sees the thread open before its first
+  // message.received, and a failed insert cannot lose the event (on the
+  // redelivery the thread already exists).
   if (convResult.created) {
-    await dispatchWebhookEvent(supabaseAdmin(), accountId, 'conversation.created', {
-      conversation_id: conversation.id,
-      contact_id: contactRecord.id,
-    })
+    followUps.push(() =>
+      dispatchWebhookEvent(supabaseAdmin(), accountId, 'conversation.created', {
+        conversation_id: conversation.id,
+        contact_id: contactRecord.id,
+      })
+    )
   }
 
   // Reactions short-circuit here — they aren't messages. We never insert
   // into `messages`, never bump unread_count, never update last_message_text.
-  // Done before parseMessageContent so the media-URL fetch is skipped.
   if (message.type === 'reaction') {
     await handleReaction(message, conversation.id, contactRecord.id)
     return
@@ -703,17 +779,12 @@ async function processMessage(
   // Parse message content based on type
   const {
     contentText,
-    mediaUrl,
-    mediaType,
+    media,
     interactiveReplyId,
     errorCode,
     errorTitle,
     errorDetails,
-  } = await parseMessageContent(
-    message,
-    accessToken,
-    mirrorMedia ? { accountId } : null
-  )
+  } = parseMessageContent(message)
 
   // Resolve swipe-reply context if present. A missing parent is fine —
   // we just store NULL and the UI renders the message without a quote.
@@ -772,12 +843,14 @@ async function processMessage(
         sender_type: 'customer',
         content_type: contentType,
         content_text: contentText,
-        media_url: mediaUrl,
+        // Points at Meta until mirrorMessageMedia has made our own copy.
+        // Copying first would hold up the answer to Meta.
+        media_url: media ? `/api/whatsapp/media/${media.id}` : null,
         // Meta's MIME type for the attachment (migration 039). Was
         // discarded before, which forced the download path to guess an
         // extension from the fetched blob — impossible to do until the
         // bytes had already been fetched successfully.
-        media_type: mediaType,
+        media_type: media?.mimeType ?? null,
         message_id: message.id,
         status: 'delivered',
         created_at: receivedAt,
@@ -801,6 +874,7 @@ async function processMessage(
 
   if (msgError) {
     console.error('Error inserting message:', msgError)
+    throwIfRetryable('save the message', msgError)
     return
   }
 
@@ -815,7 +889,61 @@ async function processMessage(
     )
     return
   }
+  const savedMessageId: string = insertedRows[0].id
 
+  followUps.push(() =>
+    processSavedMessage({
+      message,
+      savedMessageId,
+      accountId,
+      configOwnerUserId,
+      encryptedAccessToken,
+      mirrorMedia,
+      contactRecord,
+      contactWasCreated: contactOutcome.wasCreated,
+      conversation,
+      contentType,
+      contentText,
+      media,
+      interactiveReplyId,
+      receivedAt,
+    })
+  )
+}
+
+/** Everything a saved message sets off. Runs after Meta has its answer. */
+async function processSavedMessage({
+  message,
+  savedMessageId,
+  accountId,
+  configOwnerUserId,
+  encryptedAccessToken,
+  mirrorMedia,
+  contactRecord,
+  contactWasCreated,
+  conversation,
+  contentType,
+  contentText,
+  media,
+  interactiveReplyId,
+  receivedAt,
+}: {
+  message: WhatsAppMessage
+  savedMessageId: string
+  accountId: string
+  configOwnerUserId: string
+  encryptedAccessToken: string
+  mirrorMedia: boolean
+  contactRecord: ContactRow
+  contactWasCreated: boolean
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  conversation: any
+  contentType: string
+  contentText: string | null
+  media: InboundMedia | null
+  interactiveReplyId: string | null
+  receivedAt: string
+}) {
   const isFirstInboundMessage = await claimFirstInboundMessage(
     supabaseAdmin(),
     conversation,
@@ -852,6 +980,16 @@ async function processMessage(
   // trigger installed in migration 003).
   await flagBroadcastReplyIfAny(accountId, contactRecord.id)
 
+  if (media && mirrorMedia) {
+    await mirrorMessageMedia({
+      media,
+      savedMessageId,
+      accountId,
+      encryptedAccessToken,
+      messageTimestamp: message.timestamp,
+    })
+  }
+
   // A labelled activation key is a request to free a book. When the bot
   // settles it completely, the welcome menu, flows, automations and AI stay
   // quiet, so the customer gets one answer. Never throws.
@@ -862,7 +1000,7 @@ async function processMessage(
         userId: configOwnerUserId,
         conversationId: conversation.id,
         contactId: contactRecord.id,
-        messageId: insertedRows[0].id,
+        messageId: savedMessageId,
         text: contentText ?? '',
         receivedAt,
       })
@@ -962,7 +1100,7 @@ async function processMessage(
   // manually-imported contacts sending for the first time. We dispatch both
   // so users can pick whichever semantic they want; an automation that
   // listens to only one trigger runs only when that trigger matches.
-  if (contactOutcome.wasCreated) automationTriggers.unshift('new_contact_created')
+  if (contactWasCreated) automationTriggers.unshift('new_contact_created')
   if (isFirstInboundMessage && !keyRequestHandled) automationTriggers.unshift('first_inbound_message')
   // Awaited — not fire-and-forget. We're inside the route's `after()`
   // block, which only keeps the function alive for promises it can see, so
@@ -1019,16 +1157,70 @@ async function processMessage(
   })
 }
 
-async function parseMessageContent(
-  message: WhatsAppMessage,
-  accessToken: string,
-  // Tenancy + opt-out for the media mirror. Null disables mirroring
-  // entirely, which is what the account-level toggle does.
-  mirror: { accountId: string } | null
-): Promise<{
+/** An attachment Meta holds for us: what to fetch, and how to label it. */
+interface InboundMedia {
+  id: string
+  mimeType: string
+  /** The sender's own filename, when their client supplied one. */
+  fileName?: string
+}
+
+/**
+ * Copy an inbound attachment into the `chat-media` bucket (issue #466) and
+ * point the saved message at the copy. Meta deletes media ~30 days after
+ * receipt, so the `/api/whatsapp/media/<id>` proxy URL the message is saved
+ * with is a pointer with an expiry date on it.
+ *
+ * Strictly best-effort: on any failure the message keeps the proxy URL,
+ * which works for as long as Meta holds the file.
+ */
+async function mirrorMessageMedia({
+  media,
+  savedMessageId,
+  accountId,
+  encryptedAccessToken,
+  messageTimestamp,
+}: {
+  media: InboundMedia
+  savedMessageId: string
+  accountId: string
+  encryptedAccessToken: string
+  messageTimestamp: string
+}): Promise<void> {
+  try {
+    const accessToken = decrypt(encryptedAccessToken)
+    const info = await getMediaUrl({ mediaId: media.id, accessToken })
+    const mirrored = await mirrorInboundMedia({
+      storage: supabaseAdmin().storage,
+      accountId,
+      mediaId: media.id,
+      downloadUrl: info.url,
+      accessToken,
+      mimeType: info.mimeType,
+      fileSize: info.fileSize,
+      fileName: media.fileName,
+      messageTimestamp,
+    })
+    if (!mirrored) return
+
+    const { error } = await supabaseAdmin()
+      .from('messages')
+      .update({ media_url: mirrored })
+      .eq('id', savedMessageId)
+    if (error) {
+      console.error(`Failed to store the copy of media ${media.id}:`, error.message)
+    }
+  } catch (error) {
+    console.error(
+      `Failed to copy media ${media.id} from Meta:`,
+      error instanceof Error ? error.message : error
+    )
+  }
+}
+
+interface ParsedContent {
   contentText: string | null
-  mediaUrl: string | null
-  mediaType: string | null
+  media: InboundMedia | null
   /**
    * For interactive button / list replies: the stable id of the tapped
    * option (whatever we put on the button when sending). Used by the
@@ -1047,70 +1239,14 @@ async function parseMessageContent(
   errorCode: number | null
   errorTitle: string | null
   errorDetails: string | null
-}> {
-  // getMediaUrl signature is (mediaId, accessToken) — earlier code had
-  // the args swapped, so every verification hit an invalid Meta URL and
-  // fell through to the catch block, leaving mediaUrl as null. That's
-  // why images showed up as empty bubbles in the inbox.
-  //
-  // Beyond verifying, this is where inbound media gets COPIED into the
-  // `chat-media` bucket (issue #466). Meta deletes media ~30 days after
-  // receipt, so the `/api/whatsapp/media/<id>` proxy URL we used to
-  // store is a pointer with an expiry date on it — every inbound
-  // attachment silently became "Photo unavailable" a month later.
-  // Mirroring stores a durable URL instead.
-  //
-  // The mirror is strictly best-effort. `mirrorInboundMedia` swallows
-  // its own failures and returns null, and we fall back to the proxy
-  // URL — a webhook that throws would have Meta retry the delivery and
-  // re-run everything downstream, which is a far worse outcome than an
-  // attachment that expires.
-  const verifyAndBuildUrl = async (
-    mediaId: string,
-    fileName?: string | null
-  ): Promise<string | null> => {
-    try {
-      const info = await getMediaUrl({ mediaId, accessToken })
+}
 
-      if (mirror) {
-        const mirrored = await mirrorInboundMedia({
-          storage: supabaseAdmin().storage,
-          accountId: mirror.accountId,
-          mediaId,
-          downloadUrl: info.url,
-          accessToken,
-          mimeType: info.mimeType,
-          fileSize: info.fileSize,
-          fileName,
-          messageTimestamp: message.timestamp,
-        })
-        if (mirrored) return mirrored
-      }
-
-      return `/api/whatsapp/media/${mediaId}`
-    } catch (error) {
-      console.error(
-        `Failed to verify media ${mediaId} with Meta:`,
-        error instanceof Error ? error.message : error
-      )
-      return null
-    }
-  }
-
+function parseMessageContent(message: WhatsAppMessage): ParsedContent {
   // Default shape — each case overrides only the fields it cares about.
   // Keeps the new `interactiveReplyId` field DRY across every return site.
-  const empty: {
-    contentText: string | null
-    mediaUrl: string | null
-    mediaType: string | null
-    interactiveReplyId: string | null
-    errorCode: number | null
-    errorTitle: string | null
-    errorDetails: string | null
-  } = {
+  const empty: ParsedContent = {
     contentText: null,
-    mediaUrl: null,
-    mediaType: null,
+    media: null,
     interactiveReplyId: null,
     // Only the `unsupported` fallback below fills these in; every other
     // type leaves them null, exactly as before.
@@ -1128,8 +1264,7 @@ async function parseMessageContent(
         return {
           ...empty,
           contentText: message.image.caption || null,
-          mediaUrl: await verifyAndBuildUrl(message.image.id),
-          mediaType: message.image.mime_type,
+          media: { id: message.image.id, mimeType: message.image.mime_type },
         }
       }
       return empty
@@ -1139,8 +1274,7 @@ async function parseMessageContent(
         return {
           ...empty,
           contentText: message.video.caption || null,
-          mediaUrl: await verifyAndBuildUrl(message.video.id),
-          mediaType: message.video.mime_type,
+          media: { id: message.video.id, mimeType: message.video.mime_type },
         }
       }
       return empty
@@ -1154,11 +1288,11 @@ async function parseMessageContent(
           // The sender's own filename becomes the mirrored object's
           // name, so saving the attachment yields `invoice.pdf` even
           // when a caption displaced the filename in content_text.
-          mediaUrl: await verifyAndBuildUrl(
-            message.document.id,
-            message.document.filename
-          ),
-          mediaType: message.document.mime_type,
+          media: {
+            id: message.document.id,
+            mimeType: message.document.mime_type,
+            fileName: message.document.filename,
+          },
         }
       }
       return empty
@@ -1167,8 +1301,7 @@ async function parseMessageContent(
       if (message.audio?.id) {
         return {
           ...empty,
-          mediaUrl: await verifyAndBuildUrl(message.audio.id),
-          mediaType: message.audio.mime_type,
+          media: { id: message.audio.id, mimeType: message.audio.mime_type },
         }
       }
       return empty
@@ -1180,8 +1313,7 @@ async function parseMessageContent(
       if (message.sticker?.id) {
         return {
           ...empty,
-          mediaUrl: await verifyAndBuildUrl(message.sticker.id),
-          mediaType: message.sticker.mime_type,
+          media: { id: message.sticker.id, mimeType: message.sticker.mime_type },
         }
       }
       return empty
@@ -1345,6 +1477,7 @@ async function findContactByWaUserId(
 
   if (error) {
     console.error('[webhook] BSUID contact lookup failed:', error.message)
+    throwIfRetryable('look up the contact', error)
     return null
   }
   return data ?? null
@@ -1425,6 +1558,7 @@ async function findOrCreateContact(
       supabaseAdmin(),
       accountId,
       identity.phone,
+      { throwOnError: true },
     )
   }
 
@@ -1500,12 +1634,14 @@ async function findOrCreateContact(
         const racedByPhone = await findExistingContact(
           supabaseAdmin(),
           accountId,
-          identity.phone
+          identity.phone,
+          { throwOnError: true }
         )
         if (racedByPhone) return { contact: racedByPhone, wasCreated: false }
       }
     }
     console.error('Error creating contact:', createError)
+    throwIfRetryable('create the contact', createError)
     return null
   }
 
@@ -1540,6 +1676,7 @@ async function findOrCreateConversation(
 
   if (findError) {
     console.error('Error finding conversation:', findError)
+    throwIfRetryable('look up the conversation', findError)
     return null
   }
 
@@ -1577,6 +1714,7 @@ async function findOrCreateConversation(
       }
     }
     console.error('Error creating conversation:', createError)
+    throwIfRetryable('create the conversation', createError)
     return null
   }
 

@@ -37,11 +37,15 @@ export interface ExistingContact {
 /**
  * Find an existing contact in `accountId` whose phone matches `phone`,
  * or null.
+ *
+ * A failed lookup also reads as null unless `throwOnError` is set. Set it
+ * where "could not look" must not be mistaken for "not there".
  */
 export async function findExistingContact(
   db: SupabaseClient,
   accountId: string,
   phone: string,
+  options: { throwOnError?: boolean } = {},
 ): Promise<ExistingContact | null> {
   const normalized = normalizePhone(phone);
   if (!normalized) return null;
@@ -52,6 +56,7 @@ export async function findExistingContact(
     .eq("account_id", accountId)
     .in("phone_normalized", phoneVariants(normalized));
 
+  if (error && options.throwOnError) throw error;
   if (error || !data) return null;
 
   return pickBestPhoneMatch(data as ExistingContact[], phone);
