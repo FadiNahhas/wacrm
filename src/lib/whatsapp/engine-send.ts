@@ -96,6 +96,11 @@ export async function sendWithPhoneVariants(
   return waMessageId;
 }
 
+/** WhatsApp has the message, but our own copy could not be saved. */
+export class BotMessageNotSavedError extends Error {
+  readonly name = 'BotMessageNotSavedError';
+}
+
 /**
  * Insert the bot's `messages` row and update the conversation preview.
  */
@@ -115,7 +120,9 @@ export async function persistBotMessage(
   });
   if (msgErr) {
     // Meta already has the message; the engine logs this error.
-    throw new Error(t('send.dbInsertFailed', { message: msgErr.message }));
+    throw new BotMessageNotSavedError(
+      t('send.dbInsertFailed', { message: msgErr.message })
+    );
   }
 
   await db

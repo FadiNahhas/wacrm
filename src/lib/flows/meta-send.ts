@@ -145,7 +145,11 @@ interface SendMediaEngineArgs {
   conversationId: string
   contactId: string
   kind: MediaKind
-  link: string
+  link?: string
+  /** A file already uploaded to Meta, instead of `link`. */
+  mediaId?: string
+  /** Where the inbox can show the file. */
+  mediaUrl?: string
   caption?: string
   /** Document-only; ignored by Meta for image/video. */
   filename?: string
@@ -173,6 +177,7 @@ export async function engineSendMedia(
         accountId: args.accountId,
         kind: args.kind,
         link: args.link,
+        mediaId: args.mediaId,
         caption: args.caption,
         filename: args.filename,
       }),
@@ -184,6 +189,7 @@ export async function engineSendMedia(
         row: {
           content_type: args.kind,
           content_text: args.caption ?? null,
+          ...(args.mediaUrl ? { media_url: args.mediaUrl } : {}),
           message_id: waMessageId,
           status: 'sent',
         },
