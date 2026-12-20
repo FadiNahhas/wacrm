@@ -15,6 +15,8 @@ export interface ProviderArgs {
   timeoutMs: number
   /** Custom OpenAI-compatible base URL; omitted for native providers. */
   baseUrl?: string | null
+  /** Force the answer into this JSON schema. Only the OpenAI adapter does this. */
+  jsonSchema?: { name: string; schema: object }
 }
 
 /**

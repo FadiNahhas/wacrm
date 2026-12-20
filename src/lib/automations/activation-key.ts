@@ -19,6 +19,18 @@ export function extractLabeledActivationKey(text: string): string | null {
   return match?.[1]?.toUpperCase() ?? null
 }
 
+/** The text with every labelled key replaced, for places that must not see keys. */
+export function maskLabeledActivationKeys(text: string, mask: string): string {
+  return [LABELED_KEY, LOOSE_LABELED_KEY].reduce(
+    (result, pattern) =>
+      result.replace(
+        new RegExp(pattern.source, 'giu'),
+        (match, key: string) => match.slice(0, match.length - key.length) + mask,
+      ),
+    text.replace(BIDI_CONTROLS, ''),
+  )
+}
+
 const MAX_KEYS_PER_MESSAGE = 5
 
 /**
