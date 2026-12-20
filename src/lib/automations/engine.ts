@@ -18,6 +18,7 @@ import type {
   CreateDealStepConfig,
   AssignConversationStepConfig,
 } from '@/types'
+import { supportBotMode } from '@/lib/support-bot/config'
 import { supabaseAdmin } from './admin-client'
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write'
 import { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from '@/lib/contacts/tag-chain'
@@ -207,6 +208,10 @@ export async function resumePendingExecution(pending: {
       await setLogError(pending.log_id, tErr('stepRemovedWhileWaiting'))
       return
     }
+    if (await followUpSentToday(automation as Automation, pending, resumePoint)) {
+      await markPending(pending.id, 'done')
+      return
+    }
     await runResumed({
       automation: automation as Automation,
       contactId: pending.contact_id,
@@ -249,6 +254,49 @@ async function shouldCancelWaitAfterAgentReply(
     .maybeSingle()
   if (replyError) throw new Error(`wait agent reply check failed: ${replyError.message}`)
   return Boolean(agentReply)
+}
+
+/**
+ * Whether the message after a reply-sensitive wait already went out in this
+ * conversation in the last day. Only while the support bot is live, whose
+ * rule is that nobody is asked "do you still need help?" twice a day.
+ */
+async function followUpSentToday(
+  automation: Automation,
+  pending: { context: AutomationContext },
+  next: ResumePoint,
+): Promise<boolean> {
+  const conversationId = pending.context?.conversation_id
+  if (!pending.context?.cancel_if_agent_replied_since || !conversationId) return false
+  if (supportBotMode(automation.account_id) !== 'live') return false
+
+  const db = supabaseAdmin()
+  const { data: steps, error } = await db
+    .from('automation_steps')
+    .select('step_config, parent_step_id, branch')
+    .eq('automation_id', automation.id)
+    .eq('position', next.startPosition)
+  if (error) throw new Error(`follow-up step check failed: ${error.message}`)
+  const step = steps?.find(
+    (row) =>
+      (row.parent_step_id ?? null) === next.parentStepId &&
+      (next.parentStepId === null || row.branch === next.branch),
+  )
+  const config = step?.step_config as { body?: string; text?: string } | undefined
+  const text = config?.body ?? config?.text
+  if (!text) return false
+
+  const { data: sent, error: sentError } = await db
+    .from('messages')
+    .select('id')
+    .eq('conversation_id', conversationId)
+    .eq('sender_type', 'bot')
+    .eq('content_text', text)
+    .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+    .limit(1)
+    .maybeSingle()
+  if (sentError) throw new Error(`follow-up repeat check failed: ${sentError.message}`)
+  return Boolean(sent)
 }
 
 /** How long a `wait_for_reply` step waits: WhatsApp's 24h service window. */

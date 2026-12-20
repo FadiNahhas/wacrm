@@ -14,8 +14,9 @@ const tablesWithoutDomainData = new Set([
   "account_invitations",
   "member_presence",
   "pending_message_statuses",
-  // Every row requires a contact and a conversation, which are both checked.
+  // Every row of these requires a contact and a conversation, which are both checked.
   "key_release_requests",
+  "support_bot_replies",
 ]);
 
 function accountScopedTables(): Set<string> {

@@ -7,6 +7,8 @@ const h = vi.hoisted(() => ({
   dispatchInboundToFlows: vi.fn(),
   dispatchInboundToAiReply: vi.fn(),
   handleInboundKeyRequest: vi.fn(),
+  handleSupportMessage: vi.fn(),
+  previewSupportMessage: vi.fn(),
   dispatchWebhookEvent: vi.fn(),
   applyMessageStatus: vi.fn(),
   state: {
@@ -341,6 +343,10 @@ vi.mock('@/lib/ai/auto-reply', () => ({
 vi.mock('@/lib/key-release/bot', () => ({
   handleInboundKeyRequest: h.handleInboundKeyRequest,
 }))
+vi.mock('@/lib/support-bot/bot', () => ({
+  handleSupportMessage: h.handleSupportMessage,
+  previewSupportMessage: h.previewSupportMessage,
+}))
 vi.mock('@/lib/webhooks/deliver', () => ({
   dispatchWebhookEvent: h.dispatchWebhookEvent,
 }))
@@ -476,6 +482,8 @@ beforeEach(() => {
   h.dispatchInboundToFlows.mockResolvedValue({ consumed: false })
   h.resumeAwaitingReply.mockResolvedValue(false)
   h.handleInboundKeyRequest.mockResolvedValue('none')
+  h.handleSupportMessage.mockResolvedValue({ handled: false, welcomeOwed: false })
+  h.previewSupportMessage.mockResolvedValue(undefined)
   h.dispatchInboundToAiReply.mockResolvedValue(undefined)
   h.dispatchWebhookEvent.mockResolvedValue(undefined)
   h.applyMessageStatus.mockResolvedValue([])
@@ -910,6 +918,65 @@ describe('inbound webhook: key-release bot', () => {
     })
 
     expect(h.handleInboundKeyRequest).not.toHaveBeenCalled()
+  })
+})
+
+describe('inbound webhook: support bot', () => {
+  const CONTENT_TRIGGERS = ['first_inbound_message', 'new_message_received', 'keyword_match', 'interactive_reply']
+  const triggers = () =>
+    h.runAutomationsForTrigger.mock.calls.map((call) => (call[0] as { triggerType: string }).triggerType)
+
+  it('gets the message with what the key-release bot decided', async () => {
+    h.handleInboundKeyRequest.mockResolvedValue('needs_staff')
+    await runWebhook()
+
+    expect(h.handleSupportMessage).toHaveBeenCalledTimes(1)
+    expect(h.handleSupportMessage.mock.calls[0][0]).toMatchObject({
+      accountId: 'acc-1',
+      conversationId: 'conv-1',
+      contactId: 'contact-1',
+      messageId: 'msg-1',
+      messageType: 'text',
+      interactiveReplyId: null,
+      keyResult: 'needs_staff',
+    })
+  })
+
+  it('keeps flows, content automations and the AI auto-reply quiet once it handled a message', async () => {
+    h.handleSupportMessage.mockResolvedValue({ handled: true, welcomeOwed: false })
+    await runWebhook()
+
+    expect(h.dispatchInboundToFlows).not.toHaveBeenCalled()
+    expect(h.resumeAwaitingReply).not.toHaveBeenCalled()
+    expect(h.dispatchInboundToAiReply).not.toHaveBeenCalled()
+    for (const trigger of CONTENT_TRIGGERS) expect(triggers()).not.toContain(trigger)
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledWith(
+      expect.anything(), 'acc-1', 'message.received', expect.anything(),
+    )
+  })
+
+  it('is not asked when the key-release bot settled the message', async () => {
+    h.handleInboundKeyRequest.mockResolvedValue('settled')
+    await runWebhook()
+    expect(h.handleSupportMessage).not.toHaveBeenCalled()
+  })
+
+  it('sends the welcome that an earlier message of the burst missed, once', async () => {
+    h.state.firstInboundUnclaimed = false
+    h.handleSupportMessage.mockResolvedValue({ handled: false, welcomeOwed: true })
+    await runWebhook()
+    expect(triggers().filter((trigger) => trigger === 'first_inbound_message')).toHaveLength(1)
+  })
+
+  it('previews only after the customer got what they get today', async () => {
+    h.previewSupportMessage.mockImplementation(async () => {
+      expect(triggers()).toContain('keyword_match')
+      expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
+      expect(h.dispatchWebhookEvent).toHaveBeenCalled()
+    })
+    await runWebhook()
+    expect(h.previewSupportMessage).toHaveBeenCalledTimes(1)
+    expect(h.previewSupportMessage.mock.calls[0][0]).toEqual(h.handleSupportMessage.mock.calls[0][0])
   })
 })
 
