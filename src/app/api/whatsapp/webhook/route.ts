@@ -316,6 +316,7 @@ export async function POST(request: Request) {
   const persisting = persistWebhook(body, signer)
   after(async () => {
     const { followUps } = await persisting
+    // A follow-up may add another one to the end of the list.
     for (const followUp of followUps) {
       try {
         await followUp()
@@ -908,6 +909,7 @@ async function persistMessage(
       media,
       interactiveReplyId,
       receivedAt,
+      followUps,
     })
   )
 }
@@ -928,6 +930,7 @@ async function processSavedMessage({
   media,
   interactiveReplyId,
   receivedAt,
+  followUps,
 }: {
   message: WhatsAppMessage
   savedMessageId: string
@@ -944,6 +947,8 @@ async function processSavedMessage({
   media: InboundMedia | null
   interactiveReplyId: string | null
   receivedAt: string
+  /** The delivery's follow-ups, for work that should run after all of them. */
+  followUps: FollowUp[]
 }) {
   const isFirstInboundMessage = await claimFirstInboundMessage(
     supabaseAdmin(),
@@ -1180,8 +1185,9 @@ async function processSavedMessage({
     text: contentText,
   })
 
-  // Last, because it waits a few seconds and the customer should not.
-  await previewSupportMessage(supportRequest)
+  // After everything else in this delivery, because it waits a few seconds
+  // and neither this customer nor the next one should.
+  followUps.push(() => previewSupportMessage(supportRequest))
 }
 
 /** An attachment Meta holds for us: what to fetch, and how to label it. */

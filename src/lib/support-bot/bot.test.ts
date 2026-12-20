@@ -373,6 +373,52 @@ describe('keys', () => {
     expect(sentTexts()[0]).toContain('وصلت رسالتكم إلى فريق الدعم')
   })
 
+  it('finds a key behind many later messages', async () => {
+    message('k', 'TES-T01', -3600)
+    for (let i = 0; i < 8; i++) {
+      message(`p${i}`, 'رسالة', -3000 + i)
+      pastRow({ message_id: `p${i}`, status: 'silent' })
+    }
+    h.classify.mockResolvedValue(pick('activation'))
+    await ask('لسا مش عم يفتح')
+    expect(h.release.mock.calls[0][0]).toMatchObject({ unlabeledKeys: ['TEST01'] })
+  })
+
+  it('never releases the key of an expired marketing copy', async () => {
+    message('k', 'TEST01', -600)
+    message('c', 'انتهت صلاحية النسخة التسويقية', -300)
+    h.classify.mockResolvedValue(pick('activation'))
+    await ask('مش عم يفتح')
+    expect(h.release).not.toHaveBeenCalled()
+    expect(rows()[0]).toMatchObject({ reply_id: 'handover' })
+  })
+
+  describe('while the release bot answers', () => {
+    const request = (over: Row) =>
+      h.tables.key_release_requests.push({ conversation_id: 'conv-1', activation_key: 'TEST01', status: 'released', created_at: at(-20), updated_at: at(2), ...over })
+    beforeEach(() => h.classify.mockResolvedValue(pick('activation')))
+
+    it.each([
+      ['released after this message was sent', () => request({})],
+      ['still being checked', () => request({ status: 'checking', updated_at: at(-20) })],
+      ['sent right after this message', () => message('k', 'مفتاح التفعيل: TEST01', 2)],
+    ])('says nothing more about a key %s', async (_name, arrange) => {
+      arrange()
+      expect(await ask('الكتاب مش عم يفتح')).toEqual(DONE)
+      expect(h.send).not.toHaveBeenCalled()
+      expect(h.alert).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['released before this message', { updated_at: at(-10) }],
+      ['stuck in the check for minutes', { status: 'checking', created_at: at(-600), updated_at: at(-600) }],
+    ])('asks staff when the key was %s', async (_name, over) => {
+      request(over)
+      await ask('لسا مش عم يفتح')
+      expect(rows()[0]).toMatchObject({ reply_id: 'handover', alert_reason: 'still_stuck' })
+    })
+  })
+
   it('answers another question that comes with a key', async () => {
     message('k', 'TEST01', -60)
     h.classify.mockResolvedValue(pick('summaries'))

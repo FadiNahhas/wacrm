@@ -34,10 +34,14 @@ export interface HistoryRow {
 export interface History {
   staffRepliedAt: Date | null
   /**
-   * Whether the customer sent a key in the last day: none, one the release
-   * bot has not seen because it had no label, or one it already checked.
+   * Whether the customer sent a key in the last day:
+   *   none       no
+   *   unlabeled  one the release bot has not seen, because it had no label
+   *   in_hand    the release bot answers for this message too: it dealt with
+   *              the key after the message was sent, or is about to
+   *   handled    one that was already checked before this message
    */
-  keyGiven: 'none' | 'unlabeled' | 'handled'
+  keyGiven: 'none' | 'unlabeled' | 'in_hand' | 'handled'
   /** Newest first. */
   rows: HistoryRow[]
 }
@@ -111,9 +115,12 @@ export function openQuestion(history: History, now: Date): Awaiting | null {
   return unanswered(history, now).find((row) => row.status === 'sent')?.awaiting ?? null
 }
 
+/** Replies that say the request went to staff. */
+const PASSED_ON: (ReplyId | null)[] = ['handover', 'worksheet_handover']
+
 /** Pass the conversation to staff, telling the customer once. */
 function handOver(alertReason: AlertReason, history: History, now: Date): Action {
-  if (waitingRows(history, now).some((row) => row.replyId === 'handover' && row.status === 'sent')) {
+  if (waitingRows(history, now).some((row) => PASSED_ON.includes(row.replyId) && row.status === 'sent')) {
     return { kind: 'silent', alertReason }
   }
   return { kind: 'reply', replyId: 'handover', alertReason, awaiting: null }
@@ -164,6 +171,10 @@ export function decide(c: Classification, history: History, now: Date): Action {
     const sendsKey =
       question === 'activation' && (choice === 'answers_question' || choice === 'greeting')
     if (choice === 'activation' || sendsKey) return { kind: 'release' }
+  }
+  if (history.keyGiven === 'in_hand') {
+    const aboutTheKey = question === 'activation' && choice === 'answers_question'
+    if (choice === 'activation' || choice === 'greeting' || aboutTheKey) return SILENT
   }
   if (choice === 'answers_question' && question) {
     return question === 'worksheet'

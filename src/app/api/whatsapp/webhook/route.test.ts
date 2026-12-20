@@ -978,6 +978,34 @@ describe('inbound webhook: support bot', () => {
     expect(h.previewSupportMessage).toHaveBeenCalledTimes(1)
     expect(h.previewSupportMessage.mock.calls[0][0]).toEqual(h.handleSupportMessage.mock.calls[0][0])
   })
+
+  it('previews only after every other message of the delivery', async () => {
+    const order: string[] = []
+    h.dispatchWebhookEvent.mockImplementation(async (_db, _account, event) => {
+      if (event === 'message.received') order.push('answered')
+    })
+    h.previewSupportMessage.mockImplementation(async () => void order.push('previewed'))
+    await POST(
+      signedPost(
+        JSON.stringify({
+          entry: [
+            {
+              changes: ['wamid.A', 'wamid.B'].map((id) => ({
+                field: 'messages',
+                value: {
+                  metadata: { phone_number_id: 'pn-1' },
+                  contacts: LEGACY_CONTACTS,
+                  messages: [{ ...TEXT_MESSAGE, id }],
+                },
+              })),
+            },
+          ],
+        }),
+      ),
+    )
+    for (const callback of h.state.afterCallbacks) await callback()
+    expect(order).toEqual(['answered', 'answered', 'previewed', 'previewed'])
+  })
 })
 
 // ============================================================

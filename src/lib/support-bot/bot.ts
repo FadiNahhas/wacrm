@@ -4,6 +4,7 @@ import { cancelReplySensitiveWaits } from '@/lib/automations/pending-wait'
 import {
   handleInboundKeyRequest,
   hasLabeledKeyOrMarketingCopy,
+  mentionsMarketingCopy,
   type KeyRequestResult,
 } from '@/lib/key-release/bot'
 import { alertStaff } from '@/lib/support/staff-alert'
@@ -60,6 +61,9 @@ const BURST_MAX_AGE_MS = 2 * 60 * 1000
 /** A little less than the wait, for the time saving a row takes. */
 const BURST_OVERLAP_MS = 4000
 const MAX_MESSAGES = 5
+const MAX_KEYS = 5
+/** A check that takes longer than this has failed. */
+const KEY_CHECK_MAX_MS = 2 * 60 * 1000
 const UNIQUE_VIOLATION = '23505'
 const ACTIVATION_MENU_KEYWORD = 'تفعيل'
 const TAPS = ['sup_activate', 'sup_summaries', 'sup_question']
@@ -72,6 +76,12 @@ interface MessageRow {
   content_text: string | null
   error_code: number | string | null
   created_at: string
+}
+interface KeyRequestRow {
+  activation_key: string
+  status: string
+  created_at: string
+  updated_at: string
 }
 interface BotRow {
   id: string
@@ -175,7 +185,7 @@ class Turn {
     if (staffPresent(this.history, now)) return this.finish({ kind: 'silent', alertReason: null }, null)
 
     const { earlier, current } = this.split(messages)
-    const keys = await this.findKeys([...earlier, ...current])
+    const keys = await this.findKeys(messages)
     const understood = await classify(this.db, {
       accountId: request.accountId,
       conversationId: request.conversationId,
@@ -423,19 +433,40 @@ class Turn {
 
   /** Note whether the customer sent a key, and return the unchecked ones. */
   private async findKeys(messages: MessageRow[]): Promise<string[]> {
-    const { conversationId } = this.request
+    const { conversationId, receivedAt } = this.request
     const result = await this.db
       .from('key_release_requests')
-      .select('activation_key')
+      .select('activation_key, status, created_at, updated_at')
       .eq('conversation_id', conversationId)
       .gte('created_at', new Date(Date.now() - DAY_MS).toISOString())
-    const checked = new Set((must('key requests', result) ?? []).map((row) => row.activation_key as string))
+    const requests = (must('key requests', result) ?? []) as KeyRequestRow[]
+    const checked = new Set(requests.map((row) => row.activation_key))
     const typed = messages.filter((message) => message.content_type === 'text')
-    const keys = [...new Set(typed.flatMap((message) => unlabeledKeys(message.content_text ?? '')))].filter(
-      (key) => !checked.has(key),
-    ).slice(0, MAX_MESSAGES)
-    const labelled = typed.some((message) => hasLabeledKeyOrMarketingCopy(message.content_text ?? ''))
-    this.history.keyGiven = keys.length ? 'unlabeled' : checked.size || labelled ? 'handled' : 'none'
+    const textOf = (message: MessageRow) => message.content_text ?? ''
+
+    // Releasing cannot fix an expired marketing copy.
+    const marketing = typed.some((message) => mentionsMarketingCopy(textOf(message)))
+    const keys = marketing
+      ? []
+      : [...new Set(typed.flatMap((message) => unlabeledKeys(textOf(message))))]
+          .filter((key) => !checked.has(key))
+          .slice(0, MAX_KEYS)
+
+    const labelled = typed.filter((message) => hasLabeledKeyOrMarketingCopy(textOf(message)))
+    const inHand =
+      labelled.some((message) => time(message.created_at) >= time(receivedAt)) ||
+      requests.some(
+        (row) =>
+          time(row.updated_at) >= time(receivedAt) ||
+          (row.status === 'checking' && Date.now() - time(row.created_at) < KEY_CHECK_MAX_MS),
+      )
+    this.history.keyGiven = keys.length
+      ? 'unlabeled'
+      : inHand
+        ? 'in_hand'
+        : checked.size || labelled.length
+          ? 'handled'
+          : 'none'
     return keys
   }
 

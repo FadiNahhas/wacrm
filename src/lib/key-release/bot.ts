@@ -31,6 +31,8 @@ export interface InboundKeyRequest {
  */
 export type KeyRequestResult = 'none' | 'settled' | 'needs_staff'
 
+export const mentionsMarketingCopy = (text: string): boolean => MARKETING_COPY.test(text)
+
 /** Messages that belong to the key-release bot or that it leaves alone on purpose. */
 export function hasLabeledKeyOrMarketingCopy(text: string): boolean {
   return MARKETING_COPY.test(text) || extractLabeledActivationKeys(text).length > 0

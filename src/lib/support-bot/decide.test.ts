@@ -169,6 +169,10 @@ describe('decide: while staff have a request', () => {
   it.each(['complaint', 'wants_person'] as const)('tells staff about %s without a second message', (choice) => {
     expect(run(choice, past([HANDED_OVER]))).toEqual({ kind: 'silent', alertReason: choice })
   })
+  it('counts a worksheet request passed to staff as told', () => {
+    const worksheet = row({ choice: 'worksheet', replyId: 'worksheet_handover', alertReason: 'worksheet' })
+    expect(run('complaint', past([worksheet]))).toEqual({ kind: 'silent', alertReason: 'complaint' })
+  })
   it('tells staff when it works now, and that ends the wait', () => {
     expect(run('solved', past([HANDED_OVER]))).toEqual({ kind: 'silent', alertReason: 'solved' })
     const solved = row({ status: 'silent', choice: 'solved', alertReason: 'solved', createdAt: ago(0, 30) })
@@ -200,6 +204,21 @@ describe('decide: activation problems', () => {
   it('stays quiet when staff already have the key', () => {
     const waiting = row({ choice: 'activation', replyId: 'handover', alertReason: 'key_release' })
     expect(run('activation', past([waiting], { keyGiven: 'handled' }))).toEqual(QUIET)
+  })
+})
+
+describe('decide: a key dealt with while this message was on its way', () => {
+  const history = past([], { keyGiven: 'in_hand' })
+  it.each(['activation', 'greeting'] as const)('adds nothing to the release bot’s answer for %s', (choice) => {
+    expect(run(choice, history)).toEqual(QUIET)
+  })
+  it('counts as the answer to our question about the key', () => {
+    const asked = row({ choice: 'activation', replyId: 'activation_ask', awaiting: 'activation' })
+    expect(run('answers_question', { ...history, rows: [asked] })).toEqual(QUIET)
+  })
+  it('still answers another question, and an upset customer', () => {
+    expect(run('summaries', history)).toMatchObject({ replyId: 'summaries' })
+    expect(run('complaint', history)).toEqual(handover('complaint'))
   })
 })
 
