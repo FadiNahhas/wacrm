@@ -166,8 +166,14 @@ describe('decide: while staff have a request', () => {
   it('stays quiet rather than repeating a reply', () => {
     expect(run('book_pages', past([row({ replyId: 'book_pages' }), HANDED_OVER]))).toEqual(QUIET)
   })
-  it.each(['complaint', 'wants_person'] as const)('tells staff about %s without a second message', (choice) => {
-    expect(run(choice, past([HANDED_OVER]))).toEqual({ kind: 'silent', alertReason: choice })
+  it('always confirms when someone asks for a person', () => {
+    const repeated = row({ choice: 'summaries', replyId: 'handover', alertReason: 'repeat' })
+    for (const earlier of [HANDED_OVER, TEST_REQUEST, repeated]) {
+      expect(run('wants_person', past([earlier]))).toEqual(handover('wants_person'))
+    }
+  })
+  it('tells staff about a complaint without a second message', () => {
+    expect(run('complaint', past([HANDED_OVER]))).toEqual({ kind: 'silent', alertReason: 'complaint' })
   })
   it('counts a worksheet request passed to staff as told', () => {
     const worksheet = row({ choice: 'worksheet', replyId: 'worksheet_handover', alertReason: 'worksheet' })

@@ -156,7 +156,11 @@ export function decide(c: Classification, history: History, now: Date): Action {
 
   if (choice === 'thanks') return SILENT
   if (choice === 'solved') return { kind: 'silent', alertReason: waiting.length ? 'solved' : null }
-  if (choice === 'complaint' || choice === 'wants_person') return handOver(choice, history, now)
+  // Silence would feel like being ignored, even if staff were already told.
+  if (choice === 'wants_person') {
+    return { kind: 'reply', replyId: 'handover', alertReason: choice, awaiting: null }
+  }
+  if (choice === 'complaint') return handOver(choice, history, now)
   if (choice === 'pdf') {
     const refusals = recent(history, now).filter(
       (row) => row.status === 'sent' && row.replyId === 'pdf_refusal',
