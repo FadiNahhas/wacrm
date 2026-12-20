@@ -5,7 +5,6 @@ vi.mock('@/lib/webhooks/pinned-fetch', () => ({
   isBlockedDestinationError: () => false,
 }))
 import { generateReply, parseGeneration } from './generate'
-import { generateOpenAi } from './providers/openai'
 import { AiError, type AiConfig } from './types'
 
 function config(overrides: Partial<AiConfig> = {}): AiConfig {
@@ -132,29 +131,6 @@ describe('generateReply — OpenAI', () => {
         messages: [{ role: 'user', content: 'Hi' }],
       }),
     ).rejects.toBeInstanceOf(AiError)
-  })
-})
-
-describe('generateOpenAi — fixed answer format', () => {
-  const args = { apiKey: 'k', model: 'm', systemPrompt: 's', messages: [], timeoutMs: 1000 }
-  const body = () => JSON.parse((vi.mocked(fetch).mock.calls[0][1] as RequestInit).body as string)
-
-  beforeEach(() => {
-    vi.mocked(fetch).mockResolvedValue(okResponse({ choices: [{ message: { content: '{}' } }] }))
-  })
-
-  it('asks for the schema when one is given', async () => {
-    const schema = { type: 'object' }
-    await generateOpenAi({ ...args, jsonSchema: { name: 'pick', schema } })
-    expect(body().response_format).toEqual({
-      type: 'json_schema',
-      json_schema: { name: 'pick', strict: true, schema },
-    })
-  })
-
-  it('sends nothing new otherwise', async () => {
-    await generateOpenAi(args)
-    expect(Object.keys(body())).toEqual(['model', 'messages', 'max_completion_tokens'])
   })
 })
 
