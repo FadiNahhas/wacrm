@@ -44,6 +44,7 @@ DECLARE
     'pipelines',
     'profiles',
     'quick_replies',
+    'support_bot_replies',
     'tags',
     'webhook_endpoints',
     'whatsapp_config'
@@ -98,6 +99,7 @@ BEGIN
       ('pipelines', 'SIUD', ''),
       ('profiles', 'SU', 'S'),
       ('quick_replies', 'S', 'SIUD'),
+      ('support_bot_replies', '', 'SIU'),
       ('tags', 'SID', 'SID'),
       ('webhook_endpoints', '', 'SIUD'),
       ('whatsapp_config', 'SD', 'SIU')

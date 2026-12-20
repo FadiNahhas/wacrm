@@ -518,7 +518,10 @@ export interface SendMediaMessageArgs {
   to: string
   accountId: string
   kind: MediaKind
-  link: string
+  /** Where Meta fetches the file. Not needed with `mediaId`. */
+  link?: string
+  /** A file already uploaded with `uploadMedia`. */
+  mediaId?: string
   /** Optional caption — Meta caps at 1024 chars. Documents + images + videos accept it; audio does NOT. */
   caption?: string
   /** Document-only. Shown in the recipient's chat as the file name. Ignored for image/video/audio. */
@@ -541,11 +544,13 @@ export interface SendMediaMessageArgs {
 export async function sendMediaMessage(
   args: SendMediaMessageArgs,
 ): Promise<MetaSendResult> {
-  const { phoneNumberId, accessToken, to, accountId, kind, link, caption, filename, contextMessageId } = args
-  if (!link) throw new Error('sendMediaMessage requires a link.')
+  const { phoneNumberId, accessToken, to, accountId, kind, link, mediaId, caption, filename, contextMessageId } = args
+  if (!link && !mediaId) throw new Error('sendMediaMessage requires a link.')
 
   // Meta 400s on audio captions/filenames; only documents take a filename.
-  const media: Record<string, unknown> = { link: await resolveMetaMediaLink(link, accountId) }
+  const media: Record<string, unknown> = mediaId
+    ? { id: mediaId }
+    : { link: await resolveMetaMediaLink(link as string, accountId) }
   if (caption && kind !== 'audio') media.caption = caption
   if (kind === 'document' && filename) media.filename = filename
 
@@ -557,6 +562,33 @@ export async function sendMediaMessage(
     payload: media,
     contextMessageId,
   })
+}
+
+/**
+ * Upload a file for later sends from this number. Meta keeps it for 30 days.
+ * Unlike a link, a bad file fails here and not after the send was accepted.
+ */
+export async function uploadMedia(args: {
+  phoneNumberId: string
+  accessToken: string
+  bytes: Blob
+  mimeType: string
+  filename: string
+}): Promise<string> {
+  const form = new FormData()
+  form.set('messaging_product', 'whatsapp')
+  form.set('type', args.mimeType)
+  form.set('file', new File([args.bytes], args.filename, { type: args.mimeType }))
+  const response = await fetch(`${META_API_BASE}/${args.phoneNumberId}/media`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${args.accessToken}` },
+    body: form,
+    signal: AbortSignal.timeout(10_000),
+  })
+  if (!response.ok) await throwMetaError(response, `Media upload failed: ${response.status}`)
+  const data = (await response.json()) as { id?: string }
+  if (!data.id) throw new Error('Media upload did not return an id.')
+  return data.id
 }
 
 import type { MessageTemplate } from '@/types'

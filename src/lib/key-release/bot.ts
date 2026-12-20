@@ -1,8 +1,7 @@
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { extractLabeledActivationKeys } from '@/lib/automations/activation-key'
 import { engineSendText } from '@/lib/automations/meta-send'
-import { resolveWebhookUrl } from '@/lib/automations/webhook-url'
-import { pinnedFetch } from '@/lib/webhooks/pinned-fetch'
+import { alertStaff } from '@/lib/support/staff-alert'
 import { KeySystemError, lookupKey, releaseKey } from './client'
 import { keyReleaseConfig, type KeyReleaseConfig } from './config'
 import { ASK_REASON_TEXT, releasedReply } from './messages'
@@ -21,6 +20,22 @@ export interface InboundKeyRequest {
   messageId: string
   text: string
   receivedAt: string
+  /** Keys sent without a label, when the conversation shows they need freeing. */
+  unlabeledKeys?: string[]
+}
+
+/**
+ *   none         not a key request, or nothing was done about it
+ *   settled      fully dealt with: nothing else should answer
+ *   needs_staff  staff were asked, and the customer has not been told
+ */
+export type KeyRequestResult = 'none' | 'settled' | 'needs_staff'
+
+export const mentionsMarketingCopy = (text: string): boolean => MARKETING_COPY.test(text)
+
+/** Messages that belong to the key-release bot or that it leaves alone on purpose. */
+export function hasLabeledKeyOrMarketingCopy(text: string): boolean {
+  return MARKETING_COPY.test(text) || extractLabeledActivationKeys(text).length > 0
 }
 
 type Outcome = KeyDecision | { action: 'released'; lastActivityAt: string }
@@ -61,30 +76,22 @@ async function resolveKey(config: KeyReleaseConfig, key: string, receivedAt: str
   }
 }
 
-async function alertStaff(request: InboundKeyRequest, lines: string[]) {
-  const site = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/+$/, '')
-  const content = [
-    '🔑 Key release needs a person',
-    ...lines,
-    ...(site ? [`Conversation: ${site}/inbox?c=${request.conversationId}`] : []),
-  ].join('\n')
-  const response = await pinnedFetch(resolveWebhookUrl('secret:support_discord', request.accountId), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-    redirect: 'manual',
-    signal: AbortSignal.timeout(10_000),
-  })
-  if (!response.ok) throw new Error(`alert returned ${response.status}`)
-}
-
 async function tryAlert(request: InboundKeyRequest, lines: string[]) {
-  await alertStaff(request, lines).catch((error) =>
+  await alertStaff({
+    accountId: request.accountId,
+    conversationId: request.conversationId,
+    title: '🔑 Key release needs a person',
+    lines,
+  }).catch((error) =>
     console.error('[key-release] staff alert failed:', error instanceof Error ? error.message : error),
   )
 }
 
-async function handle(config: KeyReleaseConfig, request: InboundKeyRequest, keys: string[]) {
+async function handle(
+  config: KeyReleaseConfig,
+  request: InboundKeyRequest,
+  keys: string[],
+): Promise<KeyRequestResult> {
   const db = supabaseAdmin()
   const outcomes: { key: string; outcome: Outcome }[] = []
 
@@ -132,7 +139,7 @@ async function handle(config: KeyReleaseConfig, request: InboundKeyRequest, keys
     outcomes.push({ key, outcome })
   }
 
-  if (config.mode === 'preview') return false
+  if (config.mode === 'preview') return 'none'
 
   const released = outcomes.filter(({ outcome }) => outcome.action === 'released').map(({ key }) => key)
   const asks = outcomes.flatMap(({ key, outcome }) =>
@@ -153,26 +160,27 @@ async function handle(config: KeyReleaseConfig, request: InboundKeyRequest, keys
     } catch (error) {
       console.error('[key-release] reply failed:', errorCode(error))
       await tryAlert(request, [`${released.join(', ')}: released, but the customer could not be told`])
-      return false
+      return 'needs_staff'
     }
   }
-  return asks.length === 0
+  return asks.length === 0 ? 'settled' : 'needs_staff'
 }
 
 /**
- * Act on an inbound message that carries a labelled activation key. Returns
- * true when the bot fully dealt with it, so the welcome menu and other
- * automations stay quiet. Never throws.
+ * Act on an inbound message that carries an activation key. Once it is
+ * settled, the welcome menu and other automations stay quiet. Never throws.
  */
-export async function handleInboundKeyRequest(request: InboundKeyRequest): Promise<boolean> {
+export async function handleInboundKeyRequest(request: InboundKeyRequest): Promise<KeyRequestResult> {
   try {
     const config = keyReleaseConfig(request.accountId)
-    if (!config || MARKETING_COPY.test(request.text)) return false
-    const keys = extractLabeledActivationKeys(request.text)
-    if (keys.length === 0) return false
+    if (!config || MARKETING_COPY.test(request.text)) return 'none'
+    const keys = [
+      ...new Set([...extractLabeledActivationKeys(request.text), ...(request.unlabeledKeys ?? [])]),
+    ]
+    if (keys.length === 0) return 'none'
     return await handle(config, request, keys)
   } catch (error) {
     console.error('[key-release] failed:', errorCode(error))
-    return false
+    return 'none'
   }
 }

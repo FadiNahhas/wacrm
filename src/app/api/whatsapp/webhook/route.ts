@@ -25,6 +25,7 @@ import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { handleInboundKeyRequest } from '@/lib/key-release/bot'
+import { handleSupportMessage, previewSupportMessage } from '@/lib/support-bot/bot'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
@@ -315,6 +316,7 @@ export async function POST(request: Request) {
   const persisting = persistWebhook(body, signer)
   after(async () => {
     const { followUps } = await persisting
+    // A follow-up may add another one to the end of the list.
     for (const followUp of followUps) {
       try {
         await followUp()
@@ -907,6 +909,7 @@ async function persistMessage(
       media,
       interactiveReplyId,
       receivedAt,
+      followUps,
     })
   )
 }
@@ -927,6 +930,7 @@ async function processSavedMessage({
   media,
   interactiveReplyId,
   receivedAt,
+  followUps,
 }: {
   message: WhatsAppMessage
   savedMessageId: string
@@ -943,6 +947,8 @@ async function processSavedMessage({
   media: InboundMedia | null
   interactiveReplyId: string | null
   receivedAt: string
+  /** The delivery's follow-ups, for work that should run after all of them. */
+  followUps: FollowUp[]
 }) {
   const isFirstInboundMessage = await claimFirstInboundMessage(
     supabaseAdmin(),
@@ -993,8 +999,8 @@ async function processSavedMessage({
   // A labelled activation key is a request to free a book. When the bot
   // settles it completely, the welcome menu, flows, automations and AI stay
   // quiet, so the customer gets one answer. Never throws.
-  const keyRequestHandled = interactiveReplyId
-    ? false
+  const keyResult = interactiveReplyId
+    ? 'none'
     : await handleInboundKeyRequest({
         accountId,
         userId: configOwnerUserId,
@@ -1004,6 +1010,27 @@ async function processSavedMessage({
         text: contentText ?? '',
         receivedAt,
       })
+
+  // The support bot answers common questions with approved replies. When it
+  // deals with a message, or decides nothing should be sent, everything below
+  // stays quiet too. It does nothing unless it is live. Never throws.
+  const supportRequest = {
+    accountId,
+    userId: configOwnerUserId,
+    conversationId: conversation.id,
+    contactId: contactRecord.id,
+    messageId: savedMessageId,
+    text: contentText ?? '',
+    messageType: message.type,
+    interactiveReplyId,
+    receivedAt,
+    keyResult,
+  } as const
+  const support =
+    keyResult === 'settled'
+      ? { handled: true, welcomeOwed: false }
+      : await handleSupportMessage(supportRequest)
+  const botHandled = support.handled
 
   // ============================================================
   // Flow runner dispatch.
@@ -1024,7 +1051,7 @@ async function processSavedMessage({
   // no active flows take the runner's early-exit "no_match" path
   // basically for free (one indexed SELECT for the active run).
   // ============================================================
-  const flowResult = keyRequestHandled
+  const flowResult = botHandled
     ? { consumed: true }
     : await dispatchInboundToFlows({
         accountId,
@@ -1101,7 +1128,9 @@ async function processSavedMessage({
   // so users can pick whichever semantic they want; an automation that
   // listens to only one trigger runs only when that trigger matches.
   if (contactWasCreated) automationTriggers.unshift('new_contact_created')
-  if (isFirstInboundMessage && !keyRequestHandled) automationTriggers.unshift('first_inbound_message')
+  if ((isFirstInboundMessage && !botHandled) || support.welcomeOwed) {
+    automationTriggers.unshift('first_inbound_message')
+  }
   // Awaited — not fire-and-forget. We're inside the route's `after()`
   // block, which only keeps the function alive for promises it can see, so
   // a detached dispatch can be frozen part-way through: the log row is
@@ -1155,6 +1184,10 @@ async function processSavedMessage({
     content_type: contentType,
     text: contentText,
   })
+
+  // After everything else in this delivery, because it waits a few seconds
+  // and neither this customer nor the next one should.
+  followUps.push(() => previewSupportMessage(supportRequest))
 }
 
 /** An attachment Meta holds for us: what to fetch, and how to label it. */

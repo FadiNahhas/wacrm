@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 
 vi.mock("@/lib/webhooks/pinned-fetch", () => ({
   pinnedFetch: (url: string, init: RequestInit) => globalThis.fetch(url, init),
@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
     ownedCustomField: null as { id: string } | null,
     conversation: null as { id: string; status: string } | null,
     agentReply: null as { id: string } | null,
+    /** Bot messages, filtered like the real query. */
+    messages: [] as Record<string, unknown>[],
     /** Row the account-scoped `conversations` lookup resolves. */
     ownedConversation: null as { id: string } | null,
     automations: [] as Record<string, unknown>[],
@@ -108,7 +110,11 @@ vi.mock("./admin-client", () => {
       }
       return { data: null, error: null };
     }
-    if (table === "messages") return { data: state.agentReply, error: null };
+    if (table === "messages") {
+      const bots = ops.filters.some(([, k, v]) => k === "sender_type" && v === "bot");
+      if (bots) return { data: one(state.messages.filter((r) => matches(r, ops.filters))), error: null };
+      return { data: state.agentReply, error: null };
+    }
     if (table === "automations") {
       // The dispatch list query (no id filter) keeps returning every row,
       // as it always has; a by-id lookup (resume) gets the matching row.
@@ -216,6 +222,7 @@ beforeEach(() => {
   h.state.pendingUpdateError = null;
   h.state.pendingInsertError = null;
   h.state.pendingInsertErrorsOnce = [];
+  h.state.messages = [];
   vi.clearAllMocks();
   vi.mocked(engineSendText).mockClear();
 });
@@ -263,6 +270,38 @@ describe("resuming a wait that requires a human reply check", () => {
   it("sends the follow-up when no agent replied", async () => {
     await resumePendingExecution({ ...pending });
     expect(engineSendText).toHaveBeenCalledOnce();
+  });
+
+  describe("when the same follow-up already went out today", () => {
+    const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+    const followUp = (over: Record<string, unknown> = {}) => ({
+      id: "m1", conversation_id: "conversation-1", sender_type: "bot",
+      content_text: "Do you still need help?", created_at: minutesAgo(60), ...over,
+    });
+    beforeEach(() => {
+      vi.stubEnv("SUPPORT_BOT_ACCOUNT_ID", ACCOUNT);
+      vi.stubEnv("SUPPORT_BOT_MODE", "live");
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("is not repeated while the support bot is live", async () => {
+      h.state.messages = [followUp()];
+      await resumePendingExecution({ ...pending });
+      expect(engineSendText).not.toHaveBeenCalled();
+      expect(h.state.pending[0].status).toBe("done");
+    });
+
+    it.each([
+      ["the bot is in preview", () => vi.stubEnv("SUPPORT_BOT_MODE", "preview"), {}],
+      ["the bot belongs to another account", () => vi.stubEnv("SUPPORT_BOT_ACCOUNT_ID", "other"), {}],
+      ["it was more than a day ago", () => {}, { created_at: minutesAgo(24 * 60 + 5) }],
+      ["it was another text", () => {}, { content_text: "Hello" }],
+    ])("is sent as before when %s", async (_name, arrange, over) => {
+      arrange();
+      h.state.messages = [followUp(over)];
+      await resumePendingExecution({ ...pending });
+      expect(engineSendText).toHaveBeenCalledOnce();
+    });
   });
 });
 
