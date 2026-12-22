@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { engineSendText } from '@/lib/automations/meta-send'
+import { closeSettledChat } from '@/lib/conversations/close'
 import { KeySystemError, lookupKey, releaseKey } from './client'
 import { keyReleaseConfig } from './config'
 import { releasedReply } from './messages'
@@ -63,6 +64,8 @@ export async function decideKeyRequest(input: {
   const config = keyReleaseConfig(input.accountId)
   if (config?.mode !== 'live') return { result: 'gone' }
   const db = supabaseAdmin()
+  // They decide on what they can see now.
+  const seenUntil = new Date().toISOString()
   const save = (patch: Record<string, unknown>) =>
     db
       .from('key_release_requests')
@@ -110,9 +113,16 @@ export async function decideKeyRequest(input: {
       contactId: row.contact_id as string,
       text: releasedReply(1),
     })
-    return { result: 'released', replied: true }
   } catch (sendError) {
     console.error('[key-release] reply failed:', sendError instanceof Error ? sendError.message : sendError)
     return { result: 'released', replied: false }
   }
+  await closeSettledChat(db, {
+    accountId: input.accountId,
+    conversationId: row.conversation_id as string,
+    seenUntil,
+    because: 'key_released',
+    keys: [key],
+  })
+  return { result: 'released', replied: true }
 }

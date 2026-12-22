@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { cancelReplySensitiveWaits } from '@/lib/automations/pending-wait'
+import { closeSettledChat } from '@/lib/conversations/close'
 import {
   handleInboundKeyRequest,
   hasLabeledKeyOrMarketingCopy,
@@ -182,8 +183,6 @@ class Turn {
       return DONE
     }
     const now = new Date()
-    if (staffPresent(this.history, now)) return this.finish({ kind: 'silent', alertReason: null }, null)
-
     const { earlier, current } = this.split(messages)
     const keys = await this.findKeys(messages)
     const understood = await classify(this.db, {
@@ -193,6 +192,10 @@ class Turn {
       current: current.map((message) => message.content_text ?? ''),
       awaiting: openQuestion(this.history, now),
     })
+    // Staff have this chat: only notice that the customer is done.
+    if (staffPresent(this.history, now) && understood?.choice !== 'thanks' && understood?.choice !== 'solved') {
+      return this.finish({ kind: 'silent', alertReason: null }, null)
+    }
     if (!understood) {
       await this.save({ status: 'fallback' })
       return { handled: false, welcomeOwed: await this.owesWelcome(current) }
@@ -260,6 +263,14 @@ class Turn {
       await this.save({ ...outcome, status: 'silent' })
       if (action.alertReason) await this.alert(action.alertReason)
       if (choice === 'solved') await this.cancelFollowUp()
+      if (this.live && (choice === 'thanks' || choice === 'solved')) {
+        await closeSettledChat(this.db, {
+          accountId: request.accountId,
+          conversationId: request.conversationId,
+          seenUntil: request.receivedAt,
+          because: choice,
+        })
+      }
       return DONE
     }
 

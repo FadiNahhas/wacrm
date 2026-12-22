@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { extractLabeledActivationKeys } from '@/lib/automations/activation-key'
 import { engineSendText } from '@/lib/automations/meta-send'
+import { closeSettledChat } from '@/lib/conversations/close'
 import { alertStaff } from '@/lib/support/staff-alert'
 import { KeySystemError, lookupKey, releaseKey } from './client'
 import { keyReleaseConfig, type KeyReleaseConfig } from './config'
@@ -163,7 +164,15 @@ async function handle(
       return 'needs_staff'
     }
   }
-  return asks.length === 0 ? 'settled' : 'needs_staff'
+  if (asks.length) return 'needs_staff'
+  await closeSettledChat(db, {
+    accountId: request.accountId,
+    conversationId: request.conversationId,
+    seenUntil: request.receivedAt,
+    because: 'key_released',
+    keys,
+  })
+  return 'settled'
 }
 
 /**
