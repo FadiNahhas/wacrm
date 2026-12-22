@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   release: vi.fn(),
   runAutomations: vi.fn(),
   cancelWaits: vi.fn(),
+  close: vi.fn(),
 }))
 
 /** Just enough of the query builder to run the bot's real queries. */
@@ -74,6 +75,7 @@ vi.mock('@/lib/automations/admin-client', () => ({
 }))
 vi.mock('./classify', () => ({ classify: h.classify }))
 vi.mock('./send', () => ({ sendReply: h.send }))
+vi.mock('@/lib/conversations/close', () => ({ closeSettledChat: h.close }))
 vi.mock('@/lib/support/staff-alert', () => ({ alertStaff: h.alert }))
 vi.mock('@/lib/key-release/bot', async (original) => ({
   ...(await original<typeof import('@/lib/key-release/bot')>()),
@@ -142,6 +144,7 @@ beforeEach(() => {
   h.alert.mockReset().mockResolvedValue(undefined)
   h.release.mockReset().mockResolvedValue('settled')
   h.runAutomations.mockReset().mockResolvedValue(undefined)
+  h.close.mockReset().mockResolvedValue(true)
   h.cancelWaits.mockReset().mockResolvedValue(undefined)
 })
 afterEach(() => {
@@ -323,7 +326,7 @@ describe('staff in the conversation', () => {
   it('sends nothing at all, not even the automations', async () => {
     message('s', 'رد الموظف', -600, { sender_type: 'agent', status: 'read' })
     expect(await ask('سؤال')).toEqual(DONE)
-    expect(h.classify).not.toHaveBeenCalled()
+    expect(h.alert).not.toHaveBeenCalled()
     expect(h.send).not.toHaveBeenCalled()
     expect(rows()[0]).toMatchObject({ status: 'silent' })
   })
@@ -524,5 +527,52 @@ describe('preview', () => {
     vi.stubEnv('SUPPORT_BOT_MODE', 'live')
     await ask('وين الصفحات')
     expect(rows().at(-1)).toMatchObject({ reply_id: 'book_pages' })
+  })
+})
+
+describe('closing the chat', () => {
+  const staffWrote = (seconds: number) => message('s1', 'رد الفريق', seconds, { sender_type: 'agent' })
+
+  it.each(['thanks', 'solved'] as const)('closes it after %s', async (choice) => {
+    h.classify.mockResolvedValue(pick(choice))
+    await ask('شكرا')
+    expect(h.close.mock.calls.map((call) => call[1])).toEqual([
+      { accountId: 'acc-1', conversationId: 'conv-1', seenUntil: at(0), because: choice },
+    ])
+  })
+
+  it.each(['thanks', 'solved'] as const)('also notices %s right after staff replied', async (choice) => {
+    staffWrote(-60)
+    h.classify.mockResolvedValue(pick(choice))
+    expect(await ask('شكرا')).toEqual(DONE)
+    expect(h.close).toHaveBeenCalledTimes(1)
+    expect(h.send).not.toHaveBeenCalled()
+    expect(rows()[0]).toMatchObject({ status: 'silent', choice })
+  })
+
+  it.each([
+    ['anything else', pick('book_pages')],
+    ['a message the AI could not read', null],
+  ])('stays out of a chat with staff after %s', async (_name, understood) => {
+    staffWrote(-60)
+    h.classify.mockResolvedValue(understood)
+    expect(await ask('سؤال')).toEqual(DONE)
+    expect(h.close).not.toHaveBeenCalled()
+    expect(h.send).not.toHaveBeenCalled()
+    expect(h.alert).not.toHaveBeenCalled()
+    expect(rows()[0]).toMatchObject({ status: 'silent', choice: null })
+  })
+
+  it('leaves it open after an ordinary answer', async () => {
+    await ask('وين صفحات الكتاب')
+    expect(h.close).not.toHaveBeenCalled()
+  })
+
+  it('changes nothing in preview', async () => {
+    vi.stubEnv('SUPPORT_BOT_MODE', 'preview')
+    h.classify.mockResolvedValue(pick('thanks'))
+    message('m1', 'شكرا')
+    await finish(previewSupportMessage(request('m1', 'شكرا')))
+    expect(h.close).not.toHaveBeenCalled()
   })
 })

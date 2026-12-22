@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   claimed: null as Record<string, unknown> | null,
   send: vi.fn(),
   alert: vi.fn(),
+  close: vi.fn(),
 }))
 
 vi.mock('@/lib/automations/admin-client', () => ({
@@ -37,6 +38,7 @@ vi.mock('@/lib/automations/admin-client', () => ({
   }),
 }))
 vi.mock('@/lib/automations/meta-send', () => ({ engineSendText: h.send }))
+vi.mock('@/lib/conversations/close', () => ({ closeSettledChat: h.close }))
 vi.mock('@/lib/webhooks/pinned-fetch', () => ({ pinnedFetch: h.alert }))
 
 import { handleInboundKeyRequest, hasLabeledKeyOrMarketingCopy } from './bot'
@@ -94,6 +96,7 @@ beforeEach(() => {
   h.insertError = null
   h.claimed = { activation_key: 'ABC123', reason: 'used_recently', conversation_id: 'conv-1', contact_id: 'contact-1' }
   h.send.mockReset().mockResolvedValue({ whatsapp_message_id: 'wamid' })
+  h.close.mockReset().mockResolvedValue(true)
   h.alert.mockReset().mockResolvedValue({ ok: true, status: 204 })
   lookups = { ABC123: [key(OLD)] }
   releases = []
@@ -284,5 +287,59 @@ describe('decideKeyRequest', () => {
   it('dismisses without touching the key', async () => {
     expect(await decide('dismiss')).toEqual({ result: 'dismissed' })
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('closing the chat', () => {
+  const closing = () => h.close.mock.calls.map((call) => call[1])
+
+  it('closes it after a release, once the customer was told', async () => {
+    h.close.mockImplementation(async () => {
+      expect(h.send).toHaveBeenCalledTimes(1)
+      return true
+    })
+    await handleInboundKeyRequest(request(ASK))
+    expect(closing()).toEqual([
+      {
+        accountId: ACCOUNT,
+        conversationId: 'conv-1',
+        seenUntil: '2026-12-20T07:00:00Z',
+        because: 'key_released',
+        keys: ['ABC123'],
+      },
+    ])
+  })
+
+  it('closes it again when the same request was sent twice', async () => {
+    lookups.ABC123 = [free('2026-12-20T06:59:00Z')]
+    expect(await handleInboundKeyRequest(request(ASK))).toBe('settled')
+    expect(closing()).toHaveLength(1)
+  })
+
+  it.each([
+    ['staff have to decide', () => (lookups.ABC123 = [key(TODAY)])],
+    ['the customer could not be told', () => h.send.mockRejectedValue(new Error('meta down'))],
+    ['the bot is in preview', () => vi.stubEnv('KEY_RELEASE_BOT_MODE', 'preview')],
+  ])('leaves it open when %s', async (_name, arrange) => {
+    arrange()
+    await handleInboundKeyRequest(request(ASK))
+    expect(h.close).not.toHaveBeenCalled()
+  })
+
+  const byStaff = (action: 'release' | 'dismiss') =>
+    decideKeyRequest({ accountId: ACCOUNT, userId: 'user-1', requestId: 'req-1', action })
+
+  it('closes it after staff approve a release', async () => {
+    expect(await byStaff('release')).toEqual({ result: 'released', replied: true })
+    expect(closing()).toMatchObject([
+      { conversationId: 'conv-1', seenUntil: '2026-12-20T07:00:05.000Z', because: 'key_released', keys: ['ABC123'] },
+    ])
+  })
+
+  it('leaves it open when staff dismiss, or the reply fails', async () => {
+    await byStaff('dismiss')
+    h.send.mockRejectedValue(new Error('meta down'))
+    await byStaff('release')
+    expect(h.close).not.toHaveBeenCalled()
   })
 })
